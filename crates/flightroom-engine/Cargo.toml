@@ -1,0 +1,15 @@
+[package]
+name = "flightroom-engine"
+version = "0.1.0"
+description = "Flightroom 4.0's photo engine: the Develop pipeline on wgpu"
+edition = "2021"
+publish = false
+
+[dependencies]
+flightroom-core = { path = "../flightroom-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+half = "2"
+pollster = "0.4"
+jpeg-encoder = "0.6"
+wgpu = "30.0.2"

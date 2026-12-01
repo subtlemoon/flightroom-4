@@ -1,0 +1,213 @@
+[
+ {
+  "name": "7451-defaults",
+  "photo": "JWL_7451"
+ },
+ {
+  "name": "7451-tone",
+  "photo": "JWL_7451",
+  "set": {
+   "exposure": 0.6,
+   "contrast": 35,
+   "highlights": -60,
+   "shadows": 45,
+   "whites": 12,
+   "blacks": -18
+  }
+ },
+ {
+  "name": "7451-presence",
+  "photo": "JWL_7451",
+  "set": {
+   "texture": 40,
+   "clarity": 30,
+   "dehaze": 25,
+   "vibrance": 30,
+   "saturation": -15
+  }
+ },
+ {
+  "name": "7451-curve-mixer",
+  "photo": "JWL_7451",
+  "set": {
+   "curve": [
+    [
+     0,
+     0
+    ],
+    [
+     64,
+     50
+    ],
+    [
+     128,
+     132
+    ],
+    [
+     255,
+     255
+    ]
+   ],
+   "curveB": [
+    [
+     0,
+     20
+    ],
+    [
+     255,
+     240
+    ]
+   ],
+   "pShadows": 30,
+   "hue2": 40,
+   "sat4": -50,
+   "lum5": 30
+  }
+ },
+ {
+  "name": "7451-grade",
+  "photo": "JWL_7451",
+  "set": {
+   "gShadowHue": 220,
+   "gShadowSat": 40,
+   "gHighHue": 40,
+   "gHighSat": 30,
+   "gMidLum": -10,
+   "gBalance": 20
+  }
+ },
+ {
+  "name": "7451-effects",
+  "photo": "JWL_7451",
+  "set": {
+   "vignette": -40,
+   "grain": 30,
+   "glow": 40,
+   "nrColor": 60,
+   "sharpen": 80
+  }
+ },
+ {
+  "name": "7451-wb-crop",
+  "photo": "JWL_7451",
+  "set": {
+   "wb": "Custom",
+   "temp": 4200,
+   "tint": 15,
+   "crop": {
+    "left": 0.1,
+    "top": 0.08,
+    "right": 0.85,
+    "bottom": 0.9,
+    "angle": 3.5
+   }
+  }
+ },
+ {
+  "name": "7451-camera-agx",
+  "photo": "JWL_7451",
+  "set": {
+   "profile": "agx",
+   "toneMap": "agx"
+  }
+ },
+ {
+  "name": "9251-portrait",
+  "photo": "IMG_9251",
+  "set": {
+   "exposure": 0.4,
+   "shadows": 30
+  }
+ },
+ {
+  "name": "7530-night",
+  "photo": "JWL_7530",
+  "set": {
+   "highlights": -40,
+   "shadows": 50,
+   "nrColor": 40,
+   "glow": 30,
+   "glowStyle": 3
+  }
+ },
+ {
+  "name": "7451-only-grain",
+  "photo": "JWL_7451",
+  "set": {
+   "grain": 30
+  }
+ },
+ {
+  "name": "7451-only-glow",
+  "photo": "JWL_7451",
+  "set": {
+   "glow": 40
+  }
+ },
+ {
+  "name": "7451-only-vignette",
+  "photo": "JWL_7451",
+  "set": {
+   "vignette": -40
+  }
+ },
+ {
+  "name": "7451-only-sharpen",
+  "photo": "JWL_7451",
+  "set": {
+   "sharpen": 80
+  }
+ },
+ {
+  "name": "7451-only-nr",
+  "photo": "JWL_7451",
+  "set": {
+   "nrColor": 60
+  }
+ },
+ {
+  "name": "export-7451-tone",
+  "photo": "JWL_7451",
+  "export": true,
+  "edge": 2048,
+  "set": {
+   "exposure": 0.6,
+   "contrast": 35,
+   "highlights": -60,
+   "shadows": 45,
+   "texture": 40,
+   "clarity": 30,
+   "sharpen": 80,
+   "nrColor": 40
+  }
+ },
+ {
+  "name": "export-9251-crop",
+  "photo": "IMG_9251",
+  "export": true,
+  "edge": 3000,
+  "set": {
+   "crop": {
+    "left": 0.05,
+    "top": 0.1,
+    "right": 0.95,
+    "bottom": 0.85,
+    "angle": -2
+   },
+   "vignette": -30,
+   "glow": 30
+  }
+ },
+ {
+  "name": "export-7530-4096",
+  "photo": "JWL_7530",
+  "export": true,
+  "edge": 4096,
+  "set": {
+   "highlights": -40,
+   "shadows": 50,
+   "nrColor": 40,
+   "dehaze": 20
+  }
+ }
+]

@@ -1,0 +1,52 @@
+{
+  "hash": "2f52172e",
+  "configHash": "d7cf0843",
+  "lockfileHash": "e3b0c442",
+  "browserHash": "baafbb5c",
+  "optimized": {
+    "fflate": {
+      "src": "../../../Flightroom/node_modules/fflate/esm/browser.js",
+      "file": "fflate.js",
+      "fileHash": "09ab74d3",
+      "needsInterop": false
+    },
+    "@tauri-apps/api/core": {
+      "src": "../../../Flightroom/node_modules/@tauri-apps/api/core.js",
+      "file": "@tauri-apps_api_core.js",
+      "fileHash": "80901db2",
+      "needsInterop": false
+    },
+    "@tauri-apps/api/event": {
+      "src": "../../../Flightroom/node_modules/@tauri-apps/api/event.js",
+      "file": "@tauri-apps_api_event.js",
+      "fileHash": "2c51adba",
+      "needsInterop": false
+    },
+    "@tauri-apps/api/window": {
+      "src": "../../../Flightroom/node_modules/@tauri-apps/api/window.js",
+      "file": "@tauri-apps_api_window.js",
+      "fileHash": "70e63939",
+      "needsInterop": false
+    },
+    "@tauri-apps/plugin-dialog": {
+      "src": "../../../Flightroom/node_modules/@tauri-apps/plugin-dialog/dist-js/index.js",
+      "file": "@tauri-apps_plugin-dialog.js",
+      "fileHash": "5e9d02b5",
+      "needsInterop": false
+    },
+    "@tauri-apps/plugin-opener": {
+      "src": "../../../Flightroom/node_modules/@tauri-apps/plugin-opener/dist-js/index.js",
+      "file": "@tauri-apps_plugin-opener.js",
+      "fileHash": "2b56ce65",
+      "needsInterop": false
+    }
+  },
+  "chunks": {
+    "chunk-62LHS3E3": {
+      "file": "chunk-62LHS3E3.js"
+    },
+    "chunk-CXPT2CV7": {
+      "file": "chunk-CXPT2CV7.js"
+    }
+  }
+}

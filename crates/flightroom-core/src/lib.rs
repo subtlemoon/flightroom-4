@@ -1,0 +1,9 @@
+//! Flightroom's photo core, shared by the 3.x app (src-tauri) and 4.0: RAW
+//! decoding, Lightroom's camera profiles, ICC profiles and the cameras' own
+//! lens corrections. Nothing here knows about a window.
+
+pub mod adobe;
+pub mod icc;
+pub mod lens;
+pub mod raw;
+pub mod xmp;

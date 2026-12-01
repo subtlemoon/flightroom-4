@@ -1,0 +1,37 @@
+//! The stage 1 gate: 4.0's renderer draws what 3.x draws. Needs recordings
+//! (parity/record.mjs) and the photos: set FR4_DATA to the folder holding
+//! photos/, in/ and rec/ (skipped without it). On a software GPU, add FR4_SOFTWARE=1.
+
+use flightroom_engine::{gpu::Gpu, parity};
+use std::path::PathBuf;
+
+#[test]
+fn draws_what_3x_draws() {
+    let Ok(data) = std::env::var("FR4_DATA") else {
+        eprintln!("FR4_DATA not set: parity skipped");
+        return;
+    };
+    let data = PathBuf::from(data);
+    let gpu = Gpu::new(std::env::var("FR4_SOFTWARE").is_ok()).expect("graphics");
+    let mut cases: Vec<PathBuf> = std::fs::read_dir(data.join("rec")).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    cases.sort();
+    assert!(!cases.is_empty(), "no recordings in {}", data.join("rec").display());
+    let mut failed = Vec::new();
+    for c in &cases {
+        let rec: serde_json::Value = serde_json::from_slice(&std::fs::read(c).unwrap()).unwrap();
+        let export = rec["export"].as_bool().unwrap_or(false);
+        let bin = std::fs::read(c.with_extension("bin")).unwrap();
+        let want = std::fs::read(c.with_extension(if export { "rgb" } else { "rgba" })).unwrap();
+        let r = parity::check(&gpu, &rec, &bin, &want, &data.join("in"), 2).unwrap();
+        let name = c.file_stem().unwrap().to_string_lossy().to_string();
+        let grain = rec["s"]["grain"].as_f64().unwrap_or(0.0) > 0.0;
+        // Within one 8-bit step (a handful of pixels in 10 million may be 2-3 off: deep night shadows,
+        // where two chips' float rounding meets noise reduction); grain, a sine hash each chip
+        // computes its own way, statistically.
+        let pixels_ok = if grain { r.mean < 0.75 && r.detail < 0.03 } else { r.max <= 4 && r.over_one * 100_000 <= r.pixels.len() };
+        if !r.calls.is_empty() || !pixels_ok {
+            failed.push(format!("{name}: max {} mean {:.2} detail {:.3} {:?}", r.max, r.mean, r.detail, r.calls.iter().take(3).collect::<Vec<_>>()));
+        }
+    }
+    assert!(failed.is_empty(), "{} of {} cases differ:\n{}", failed.len(), cases.len(), failed.join("\n"));
+}
