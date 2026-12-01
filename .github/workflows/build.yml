@@ -1,0 +1,50 @@
+# Builds the Windows installer of the 4.0 preview on every push to main (or by hand).
+# It's kept as a build artifact and a draft-free prerelease; nothing installs it by itself.
+name: Build 4.0 preview
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      # The AV1 decoder (rav1d, for AVIF photos) builds its assembly with NASM.
+      - uses: ilammy/setup-nasm@v1
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --release -p flightroom-core -p flightroom-app
+      - name: Build
+        run: cargo build --release -p flightroom-app
+      - name: Installer
+        shell: pwsh
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'flightroom-app' | Select-Object -ExpandProperty version
+          $env:FR4_VERSION = $v
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc installer\flightroom4.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "FR4_VERSION=$v" >> $env:GITHUB_ENV
+          Get-ChildItem out
+      - uses: actions/upload-artifact@v6
+        with:
+          name: flightroom-4-preview-${{ env.FR4_VERSION }}
+          path: out/*.exe
+      - name: Prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${FR4_VERSION}-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" out/*.exe --repo "$GITHUB_REPOSITORY" --prerelease --title "4.0 preview ${FR4_VERSION} (build ${GITHUB_RUN_NUMBER})" --notes "Opt-in preview. Installs next to Flightroom 3.x and never changes it."

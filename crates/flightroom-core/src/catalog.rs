@@ -265,13 +265,14 @@ pub fn day_of(e: &Entry) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// A camera time ("2026:10:17 14:03:22") in ms since 1970 (as if UTC).
+pub fn exif_time_ms(t: &str) -> Option<i64> {
+    let (y, mo, d, h, mi, s) = (digits(t, 0, 4)?, digits(t, 5, 2)?, digits(t, 8, 2)?, digits(t, 11, 2)?, digits(t, 14, 2)?, digits(t, 17, 2)?);
+    Some(((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + s * 1000)
+}
+
 fn time_of(e: &Entry) -> i64 {
-    if let Some(t) = &e.shot.taken_at {
-        if let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(s)) = (digits(t, 0, 4), digits(t, 5, 2), digits(t, 8, 2), digits(t, 11, 2), digits(t, 14, 2), digits(t, 17, 2)) {
-            return ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60_000 + s * 1000;
-        }
-    }
-    e.photo.modified as i64
+    e.shot.taken_at.as_deref().and_then(exif_time_ms).unwrap_or(e.photo.modified as i64)
 }
 
 pub fn folder_of(id: &str) -> String {

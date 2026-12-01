@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/flightroom-core", "crates/flightroom-engine"]
+members = [
+    "crates/flightroom-app",
+    "crates/flightroom-core",
+    "crates/flightroom-engine",
+]
 
 [profile.dev.package."*"]
 opt-level = 2

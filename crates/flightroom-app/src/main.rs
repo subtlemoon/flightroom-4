@@ -1,0 +1,24 @@
+//! Flightroom 4.0 (preview): the Library and Culling in a native window, no WebView.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod config;
+mod cull;
+mod icons;
+mod images;
+mod library_view;
+mod theme;
+mod widgets;
+
+fn main() -> eframe::Result {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Flightroom 4.0 preview")
+            .with_app_id(config::ID)
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([960.0, 600.0]),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    eframe::run_native("Flightroom 4.0 preview", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
