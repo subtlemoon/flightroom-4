@@ -20,6 +20,20 @@ https://claude.ai/artifact/9HFexoiF1LyAjxHsVwxjYk
 
 Not in 4.0 yet: masks, looks (.cube), Retouch layers, AI Denoise, Exif in exports.
 
+## Stage 2: Library and Culling (preview)
+
+- `crates/flightroom-app` (`flightroom4`): the window, egui on wgpu. Library
+  (every photo in the folders you add, search and filters), Culling (one photo
+  big, filmstrip, stars from the keyboard) and Settings.
+- Stars go where 3.x and Lightroom read them (the sidecar, or a lone JPEG's own
+  XMP), so both apps see each other's ratings. 4.0 keeps its own settings,
+  catalog and thumbnails in `%LOCALAPPDATA%\com.jaewon.flightroom4` (the
+  catalog starts as a copy of 3.x's).
+- Pictures of the window without a screen:
+  `FR4_HOME=<empty dir> FR4_SHOOT=<photos> FR4_SHOTS=<out> cargo test --release -p flightroom-app shots -- --ignored`
+- Each push to main builds the Windows installer (`.github/workflows/build.yml`,
+  Inno Setup): a per-user install next to 3.x that never updates by itself.
+
 ## Proving it matches 3.x
 
 `crates/flightroom-engine/parity/record.mjs` runs 3.x's own renderer in
