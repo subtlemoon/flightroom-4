@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "flightroom-app"
-version = "4.0.0-preview.1"
+version = "4.0.0-preview.2"
 dependencies = [
  "dirs",
  "eframe",
@@ -1566,6 +1566,7 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "flightroom-core",
+ "flightroom-engine",
  "rayon",
  "rfd",
  "serde",

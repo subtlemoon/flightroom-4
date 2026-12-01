@@ -15,7 +15,7 @@
 //!       Draws the recorded cases with 4.0's own renderer (inputs from
 //!       <case dir>/../in) and compares the draws and the pictures with 3.x's.
 
-use flightroom_core::{adobe, raw, xmp};
+use flightroom_core::raw;
 use std::path::{Path, PathBuf};
 
 fn main() {

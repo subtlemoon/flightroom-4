@@ -5,6 +5,7 @@ use crate::app::Shared;
 use crate::images::Kind;
 use crate::theme::{self, *};
 use crate::widgets;
+use flightroom_core::library::Photo;
 use egui::{Align2, CornerRadius, FontId, Key, Sense, Stroke, Ui};
 use flightroom_core::catalog::{self, camera_of, date_label, entry_rating, facets, filter_photos, star_filters, Data, Facets, Source, View, SORTS};
 use std::collections::HashSet;
@@ -23,6 +24,8 @@ enum Msg {
 pub enum Action {
     /// Open this photo in Culling, in its folder.
     Cull { folder: String, id: String },
+    /// Develop these photos, starting at the given one.
+    Develop { list: Vec<Photo>, at: usize },
 }
 
 pub struct Library {
@@ -505,6 +508,11 @@ impl Library {
             match key {
                 Key::A if modifiers.command => self.selected = self.shown.iter().map(|&i| self.data.photos[i].photo.id.clone()).collect(),
                 Key::Escape => self.selected.clear(),
+                Key::D if !modifiers.command => {
+                    if let Some(f) = self.focus {
+                        return Some(self.develop_action(f));
+                    }
+                }
                 Key::Enter => {
                     if let Some(f) = self.focus {
                         let id = self.data.photos[self.shown[f]].photo.id.clone();
@@ -568,10 +576,22 @@ impl Library {
             });
         }
         ui.add_space(16.0);
-        if widgets::button(ui, "Open in Culling").clicked() {
-            let folder = Path::new(flightroom_core::library::photo_file(&id)).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-            sh.pending = Some(Action::Cull { folder, id });
-        }
+        ui.horizontal(|ui| {
+            if widgets::button(ui, "Open in Culling").clicked() {
+                let folder = Path::new(flightroom_core::library::photo_file(&id)).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                sh.pending = Some(Action::Cull { folder, id: id.clone() });
+            }
+            if widgets::button(ui, "Develop (D)").clicked() {
+                if let Some(k) = self.shown.iter().position(|&i| self.data.photos[i].photo.id == id) {
+                    sh.pending = Some(self.develop_action(k));
+                }
+            }
+        });
+    }
+
+    /// Develop the grid's photos (as filtered), starting at grid place `k`.
+    fn develop_action(&self, k: usize) -> Action {
+        Action::Develop { list: self.shown.iter().map(|&i| self.data.photos[i].photo.clone()).collect(), at: k }
     }
 
     /// Takes in a rating made in Culling, so the grid shows it without a refresh.

@@ -2,12 +2,14 @@
 
 use crate::config::{self, Config};
 use crate::cull::Cull;
+use crate::develop::Develop;
 use crate::images::Images;
 use crate::library_view::{Action, Library};
 use crate::theme::*;
 use crate::widgets;
 use egui::{Stroke, Ui};
 use flightroom_core::library::{Photo, Photos};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,7 +20,7 @@ pub struct Shared {
     pub images: Images,
     pub cfg: Config,
     toast: Option<(String, Instant)>,
-    writes: Sender<(Photo, i32)>,
+    writes: Sender<Write>,
     failed: Receiver<String>,
     /// Ratings made this frame, for the other tab.
     pub rated: Vec<(String, i32)>,
@@ -34,14 +36,26 @@ impl Shared {
     /// key presses on one photo end with the last one).
     pub fn rate(&mut self, p: Photo, n: i32) {
         self.rated.push((p.id.clone(), n));
-        let _ = self.writes.send((p, n));
+        let _ = self.writes.send(Write::Rate(p, n));
     }
+
+    /// Saves Develop settings to a photo's sidecar in the background (after any
+    /// stars already waiting, so neither overwrites the other).
+    pub fn save_develop(&mut self, sidecar: String, x: flightroom_engine::save::Xmp) {
+        let _ = self.writes.send(Write::Develop(PathBuf::from(sidecar), x));
+    }
+}
+
+enum Write {
+    Rate(Photo, i32),
+    Develop(PathBuf, flightroom_engine::save::Xmp),
 }
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Library,
     Cull,
+    Develop,
     Settings,
 }
 
@@ -50,6 +64,7 @@ pub struct App {
     tab: Tab,
     library: Library,
     cull: Cull,
+    develop: Develop,
 }
 
 impl App {
@@ -58,23 +73,27 @@ impl App {
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::style(&cc.egui_ctx);
         let photos = Arc::new(Photos::new(config::data_dir().join("thumbs")));
-        let (writes, jobs) = channel::<(Photo, i32)>();
+        let (writes, jobs) = channel::<Write>();
         let (fail_tx, failed) = channel();
         let (p2, ctx) = (photos.clone(), cc.egui_ctx.clone());
         std::thread::Builder::new()
-            .name("ratings".into())
+            .name("writes".into())
             .spawn(move || {
-                for (p, n) in jobs {
-                    if let Err(e) = p2.rate(&p, n) {
-                        let _ = fail_tx.send(format!("Couldn't save the stars of {}: {e}", p.label()));
+                for w in jobs {
+                    let err = match &w {
+                        Write::Rate(p, n) => p2.rate(p, *n).err().map(|e| format!("Couldn't save the stars of {}: {e}", p.label())),
+                        Write::Develop(path, x) => p2.edit_sidecar(path, |old| flightroom_engine::save::apply(old, x)).err().map(|e| format!("Couldn't save the edit: {e}")),
+                    };
+                    if let Some(e) = err {
+                        let _ = fail_tx.send(e);
                         ctx.request_repaint();
                     }
                 }
             })
-            .expect("ratings thread");
+            .expect("writes thread");
         let cfg = Config::load();
         let tab = match cfg.tab.as_str() {
-            "cull" => Tab::Cull,
+            "cull" | "develop" => Tab::Cull,
             _ => Tab::Library,
         };
         let mut sh = Shared { images: Images::new(photos.clone()), photos, cfg, toast: None, writes, failed, rated: Vec::new(), pending: None };
@@ -84,7 +103,7 @@ impl App {
         if let Ok(f) = std::env::var("FR4_OPEN") {
             cull.open(&mut sh, &f, None);
         }
-        App { sh, tab: if std::env::var("FR4_OPEN").is_ok() { Tab::Cull } else { tab }, library, cull }
+        App { sh, tab: if std::env::var("FR4_OPEN").is_ok() { Tab::Cull } else { tab }, library, cull, develop: Develop::new() }
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -96,24 +115,48 @@ impl App {
             });
             widgets::section_label(ui, "Photos");
             let go = |ui: &mut Ui, icon: &str, label: &str, t: Tab, this: &mut Self| {
-                if widgets::nav_item(ui, icon, label, this.tab == t, true, None).clicked() {
-                    this.tab = t;
-                    this.sh.cfg.tab = if t == Tab::Cull { "cull".into() } else { "library".into() };
-                    this.sh.cfg.save();
+                let on = t != Tab::Develop || this.develop.has_photo() || this.cull.has_photos();
+                let r = widgets::nav_item(ui, icon, label, this.tab == t, on, None);
+                if !on {
+                    r.on_hover_text("Open a folder in Culling or pick a photo in the Library first (D)");
+                } else if r.clicked() {
+                    this.switch(t);
                 }
             };
             go(ui, "library", "Library", Tab::Library, self);
             go(ui, "photo", "Culling", Tab::Cull, self);
-            widgets::nav_item(ui, "develop", "Develop", false, false, Some("soon")).on_hover_text("Develop comes in a later 4.0 preview. 3.x keeps working for it.");
+            go(ui, "develop", "Develop", Tab::Develop, self);
             widgets::nav_item(ui, "heal", "Retouch", false, false, Some("soon")).on_hover_text("Retouch comes in a later 4.0 preview.");
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.label(widgets::faint(format!("Preview {}", env!("CARGO_PKG_VERSION"))));
                 ui.add_space(4.0);
                 if widgets::nav_item(ui, "settings", "Settings", self.tab == Tab::Settings, true, None).clicked() {
-                    self.tab = Tab::Settings;
+                    self.switch(Tab::Settings);
                 }
             });
         });
+    }
+
+    fn switch(&mut self, t: Tab) {
+        if self.tab == Tab::Develop && t != Tab::Develop {
+            self.develop.flush(&mut self.sh);
+        }
+        if t == Tab::Develop && !self.develop.has_photo() {
+            if let Some(Action::Develop { list, at }) = self.cull.develop_list() {
+                self.sh.pending = Some(Action::Develop { list, at });
+                return;
+            }
+        }
+        self.tab = t;
+        let name = match t {
+            Tab::Cull => "cull",
+            Tab::Develop => "develop",
+            _ => "library",
+        };
+        if t != Tab::Settings {
+            self.sh.cfg.tab = name.into();
+            self.sh.cfg.save();
+        }
     }
 
     fn settings(&mut self, ui: &mut Ui) {
@@ -139,7 +182,7 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
-                ui.label(widgets::faint("Keys: 1 to 5 set stars, 0 clears them, arrows move, Space zooms, Delete sends to the Recycle Bin, F shows focus points."));
+                ui.label(widgets::faint("Keys: 1 to 5 set stars, 0 clears them, arrows move, Space zooms, Delete sends to the Recycle Bin, F shows focus points, D opens Develop."));
             });
             ui.add_space(12.0);
             card(ui, "Thumbnails", |ui| {
@@ -155,7 +198,7 @@ impl App {
             });
             ui.add_space(12.0);
             card(ui, "About this preview", |ui| {
-                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library and Culling. Develop, Retouch and Export come next."));
+                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling and Develop (RAW files). Masks, looks, Retouch and Export come next."));
                 ui.add_space(4.0);
                 ui.label(widgets::dim("It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars in your sidecars."));
                 ui.add_space(4.0);
@@ -195,11 +238,19 @@ impl eframe::App for App {
                 }
             }
             Tab::Cull => self.cull.ui(ui, &mut self.sh),
+            Tab::Develop => self.develop.ui(ui, &mut self.sh),
             Tab::Settings => self.settings(ui),
         }
-        if let Some(Action::Cull { folder, id }) = self.sh.pending.take() {
-            self.cull.open(&mut self.sh, &folder, Some(&id));
-            self.tab = Tab::Cull;
+        match self.sh.pending.take() {
+            Some(Action::Cull { folder, id }) => {
+                self.switch(Tab::Cull);
+                self.cull.open(&mut self.sh, &folder, Some(&id));
+            }
+            Some(Action::Develop { list, at }) => {
+                self.develop.show(&mut self.sh, &ctx, list, at);
+                self.switch(Tab::Develop);
+            }
+            None => {}
         }
         for (id, n) in std::mem::take(&mut self.sh.rated) {
             self.library.rated(&id, n);
@@ -281,7 +332,36 @@ mod shots {
         settle(&mut h);
         settle(&mut h);
         save(&mut h, "cull-zoom");
-        h.state_mut().tab = Tab::Settings;
+        h.key_press(egui::Key::Space);
+        h.key_press(egui::Key::End);
+        h.key_press(egui::Key::D);
+        for _ in 0..6 {
+            settle(&mut h);
+        }
+        save(&mut h, "develop");
+        h.state_mut().develop.change(
+            |s| {
+                s.set("exposure", 0.7);
+                s.set("contrast", 25.0);
+                s.set("vibrance", 30.0);
+            },
+            true,
+        );
+        for _ in 0..3 {
+            settle(&mut h);
+        }
+        save(&mut h, "develop-edited");
+        h.key_press(egui::Key::Space);
+        for _ in 0..4 {
+            settle(&mut h);
+        }
+        save(&mut h, "develop-zoom");
+        h.key_press(egui::Key::Space);
+        h.key_press(egui::Key::ArrowLeft);
+        for _ in 0..3 {
+            settle(&mut h);
+        }
+        h.state_mut().switch(Tab::Settings);
         settle(&mut h);
         save(&mut h, "settings");
     }

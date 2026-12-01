@@ -34,6 +34,25 @@ Not in 4.0 yet: masks, looks (.cube), Retouch layers, AI Denoise, Exif in export
 - Each push to main builds the Windows installer (`.github/workflows/build.yml`,
   Inno Setup): a per-user install next to 3.x that never updates by itself.
 
+## Stage 3: Develop (preview)
+
+`crates/flightroom-app/src/develop/`: the Develop tab, opened with D (or the
+Develop button) from Culling and the Library, on the photos shown there.
+
+- `engine.rs`: the stage 1 engine on its own thread and graphics device. It
+  opens a RAW file (decode, camera info, as-shot white balance, settings from
+  the sidecar) and draws the newest request only: the whole photo fitted from
+  the overview, or the part under the screen at 100% from the full RAW.
+- `panels.rs`: 3.x's right panel as a table (Basic, Tone Curve, Color Mixer,
+  Color Grading, Detail, Lens, Transform, Effects, Calibration) and its sliders.
+- `mod.rs`: the view, histogram, before/after (\\), undo/redo (one step per
+  drag), stars, filmstrip. Edits save to the sidecar a moment after the last
+  change, through `flightroom_engine::save`, which writes exactly what 3.x's
+  `toXmp` writes and leaves masks, Retouch layers and denoise untouched.
+
+Not in 4.0 Develop yet: masks, looks (.cube), presets, copy/paste settings,
+crop tool on the photo, AI, JPEG/HEIC/PSD files, export.
+
 ## Proving it matches 3.x
 
 `crates/flightroom-engine/parity/record.mjs` runs 3.x's own renderer in

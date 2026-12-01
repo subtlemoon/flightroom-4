@@ -1,9 +1,10 @@
-//! Flightroom 4.0 (preview): the Library and Culling in a native window, no WebView.
+//! Flightroom 4.0 (preview): the Library, Culling and Develop in a native window, no WebView.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod config;
 mod cull;
+mod develop;
 mod icons;
 mod images;
 mod library_view;

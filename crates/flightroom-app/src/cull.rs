@@ -297,6 +297,19 @@ impl Cull {
         ui.ctx().memory(|m| m.focused().is_some()) || ui.ctx().egui_wants_keyboard_input()
     }
 
+    pub fn has_photos(&self) -> bool {
+        !self.shown.is_empty()
+    }
+
+    pub fn develop_list(&self) -> Option<crate::library_view::Action> {
+        self.develop_action()
+    }
+
+    /// Develop the shown photos, starting at the current one.
+    fn develop_action(&self) -> Option<crate::library_view::Action> {
+        (!self.shown.is_empty()).then(|| crate::library_view::Action::Develop { list: self.shown.iter().map(|&i| self.photos[i].clone()).collect(), at: self.cur })
+    }
+
     fn keys(&mut self, ui: &mut Ui, sh: &mut Shared) {
         if Self::typing(ui) || self.confirm_delete.is_some() || self.shown.is_empty() {
             return;
@@ -340,7 +353,7 @@ impl Cull {
                 }
                 Key::Delete => self.ask_delete(),
                 Key::F => self.show_focus = !self.show_focus,
-                Key::D => sh.say("Develop comes in a later 4.0 preview. Open the photo in 3.x to develop it.".into()),
+                Key::D if !modifiers.command => sh.pending = self.develop_action(),
                 _ => {}
             }
         }
@@ -508,8 +521,8 @@ impl Cull {
                 if widgets::icon_button(ui, "export", "Export comes in a later 4.0 preview").clicked() {
                     sh.say("Export comes in a later 4.0 preview. 3.x can export these photos.".into());
                 }
-                if widgets::icon_button(ui, "develop", "Develop comes in a later 4.0 preview").clicked() {
-                    sh.say("Develop comes in a later 4.0 preview. Open the photo in 3.x to develop it.".into());
+                if widgets::icon_button(ui, "develop", "Develop (D)").clicked() {
+                    sh.pending = self.develop_action();
                 }
                 if !self.selected.is_empty() {
                     ui.label(widgets::dim(format!("{} selected", self.selected.len())));

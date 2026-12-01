@@ -1,8 +1,8 @@
 [package]
 name = "flightroom-app"
-version = "4.0.0-preview.1"
+version = "4.0.0-preview.2"
 edition = "2021"
-description = "Flightroom 4.0: the Library and Culling in a native window"
+description = "Flightroom 4.0: the Library, Culling and Develop in a native window"
 
 [[bin]]
 name = "flightroom4"
@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 flightroom-core = { path = "../flightroom-core" }
+flightroom-engine = { path = "../flightroom-engine" }
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 egui = "0.37.0"
 egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }
