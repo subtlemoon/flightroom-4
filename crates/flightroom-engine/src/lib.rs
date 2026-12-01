@@ -9,3 +9,4 @@ pub mod parity;
 pub mod profile;
 pub mod render;
 pub mod replay;
+pub mod save;

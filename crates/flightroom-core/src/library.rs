@@ -260,6 +260,11 @@ impl Photos {
         Ok(())
     }
 
+    /// Reads, changes and writes a sidecar while holding its lock (stars and develop settings share the file).
+    pub fn edit_sidecar(&self, sidecar: &Path, f: impl FnOnce(Option<String>) -> String) -> Result<(), String> {
+        self.locked(sidecar, || rewrite_sidecar(sidecar, f))
+    }
+
     /// Moves a photo's files (RAW, JPEG, sidecar) to the Recycle Bin. Answers how many went.
     pub fn trash(&self, files: &[PathBuf]) -> Result<usize, String> {
         let mut list: Vec<PathBuf> = Vec::new();

@@ -37,44 +37,7 @@ fn main() {
     }
 }
 
-/// develop_open's answer for a photo (src-tauri develop.rs Opened), with
-/// nothing denoised. Serialized the same way, so the numbers read the same.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Info {
-    width: usize,
-    height: usize,
-    orientation: u32,
-    as_shot: [f32; 3],
-    matrices: Vec<(f32, [f32; 9])>,
-    camera: String,
-    #[serde(flatten)]
-    saved: xmp::Saved,
-    adobe: adobe::Adobe,
-    denoised: bool,
-    lens: Option<flightroom_core::lens::Lens>,
-    rendered: bool,
-    psd: Option<serde_json::Value>,
-}
-
-pub fn info(r: &raw::Raw, path: &Path, sidecar: Option<&str>) -> Info {
-    let cameras = adobe::camera_names(&r.make, &r.model, &r.exif_model);
-    let looks = std::env::temp_dir().join("fr4-looks");
-    Info {
-        width: r.w,
-        height: r.h,
-        orientation: raw::orientation(path),
-        as_shot: r.wb,
-        matrices: r.matrices.clone(),
-        camera: format!("{} {}", r.make, r.model),
-        saved: xmp::saved(sidecar),
-        adobe: adobe::for_camera(&cameras, sidecar, &looks),
-        denoised: false,
-        lens: r.lens.clone(),
-        rendered: r.rendered(),
-        psd: None,
-    }
-}
+use flightroom_engine::info::opened as info;
 
 fn inputs(photo: &Path, sidecar: Option<&Path>, out: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;

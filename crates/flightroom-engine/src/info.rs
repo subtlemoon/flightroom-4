@@ -163,3 +163,50 @@ impl Info {
             .clone()
     }
 }
+
+/// develop_open's answer for a photo (src-tauri develop.rs Opened), with
+/// nothing denoised. Serialized the same way, so the numbers read the same.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    width: usize,
+    height: usize,
+    orientation: u32,
+    as_shot: [f32; 3],
+    matrices: Vec<(f32, [f32; 9])>,
+    camera: String,
+    #[serde(flatten)]
+    saved: flightroom_core::xmp::Saved,
+    adobe: flightroom_core::adobe::Adobe,
+    denoised: bool,
+    lens: Option<flightroom_core::lens::Lens>,
+    rendered: bool,
+    psd: Option<serde_json::Value>,
+}
+
+pub fn opened(r: &flightroom_core::raw::Raw, path: &std::path::Path, sidecar: Option<&str>) -> Opened {
+    let cameras = flightroom_core::adobe::camera_names(&r.make, &r.model, &r.exif_model);
+    let looks = std::env::temp_dir().join("fr4-looks");
+    Opened {
+        width: r.w,
+        height: r.h,
+        orientation: flightroom_core::raw::orientation(path),
+        as_shot: r.wb,
+        matrices: r.matrices.clone(),
+        camera: format!("{} {}", r.make, r.model),
+        saved: flightroom_core::xmp::saved(sidecar),
+        adobe: flightroom_core::adobe::for_camera(&cameras, sidecar, &looks),
+        denoised: false,
+        lens: r.lens.clone(),
+        rendered: r.rendered(),
+        psd: None,
+    }
+}
+
+
+impl Info {
+    /// The photo as 3.x's window gets it (through JSON, so every number is what JavaScript reads).
+    pub fn open(r: &flightroom_core::raw::Raw, path: &std::path::Path, sidecar: Option<&str>) -> Result<Info, String> {
+        Info::parse(&serde_json::to_string(&opened(r, path, sidecar)).map_err(|e| e.to_string())?)
+    }
+}
