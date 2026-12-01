@@ -7,3 +7,8 @@ pub mod icc;
 pub mod lens;
 pub mod raw;
 pub mod xmp;
+pub mod formats;
+pub mod photolib;
+pub mod psd;
+pub mod library;
+pub mod catalog;
