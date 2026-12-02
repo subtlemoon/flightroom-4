@@ -14,6 +14,8 @@ pub struct Xmp {
     pub remove: Vec<String>,
     pub seqs: BTreeMap<String, Vec<String>>,
     pub own: BTreeMap<String, String>,
+    /// Structured crs: values (Lightroom's mask records), as XML inside the element; empty removes one.
+    pub xml: BTreeMap<String, String>,
 }
 
 /// JavaScript's Number.prototype.toFixed (ties go away from zero, as JS's do).
@@ -97,7 +99,7 @@ fn curve_name(c: &[[f64; 2]]) -> &'static str {
     }
 }
 
-/// params.js toXmp, without masks, Retouch layers and AI Denoise (4.0 doesn't edit those yet, so they're left as they are).
+/// params.js toXmp, without Retouch layers (4.0 doesn't edit those yet, so they're left as they are).
 pub fn to_xmp(s: &Settings) -> Xmp {
     let mut x = Xmp::default();
     let set = &mut x.set;
@@ -165,7 +167,172 @@ pub fn to_xmp(s: &Settings) -> Xmp {
     x.own.insert("ToneMap".into(), if s.tone_map != "none" { s.tone_map.clone() } else { String::new() });
     x.own.insert("GlowStyle".into(), if s.g("glow") != 0.0 { format!("{}", s.or("glowStyle", 2.0) as i64) } else { String::new() });
     x.own.insert("Look".into(), s.look.clone());
+    x.own.insert("Masks".into(), masks_to_json(&s.masks));
+    let dn = s.g("aiDenoise");
+    x.own.insert("Denoise".into(), if dn != 0.0 { format!("{}", dn) } else { String::new() });
+    if !s.masks.is_empty() || s.masks_owned {
+        x.xml = masks_to_crs(&s.masks);
+        if !s.masks.is_empty() {
+            x.xml.insert("MaskGroupBasedCorrections".into(), String::new());
+        }
+    }
     x
+}
+
+/// A number as JSON writes it from JavaScript (whole numbers without ".0").
+fn js_num(v: f64) -> serde_json::Value {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        serde_json::Value::from(v as i64)
+    } else {
+        serde_json::Value::from(v)
+    }
+}
+
+/// masks.js masksToJson: Flightroom's own fr:Masks (brush points to 4 decimals).
+pub fn masks_to_json(masks: &[serde_json::Value]) -> String {
+    use serde_json::Value;
+    if masks.is_empty() {
+        return String::new();
+    }
+    let r4 = |v: &Value| js_num((v.as_f64().unwrap_or(0.0) * 1e4).round() / 1e4);
+    let out: Vec<Value> = masks
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if let Some(parts) = m.get_mut("parts").and_then(|p| p.as_array_mut()) {
+                for p in parts.iter_mut().filter(|p| p["type"] == "brush") {
+                    if let Some(strokes) = p.get_mut("strokes").and_then(|v| v.as_array_mut()) {
+                        for st in strokes {
+                            if let Some(pts) = st.get_mut("pts").and_then(|v| v.as_array_mut()) {
+                                for q in pts.iter_mut() {
+                                    *q = Value::Array(vec![r4(&q[0]), r4(&q[1])]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+    serde_json::to_string(&out).unwrap_or_default()
+}
+
+/// Lightroom's names for the mask sliders (masks.js LOCAL_SECTIONS `crs`), in order.
+const LOCAL_CRS: [(&str, &str); 17] = [
+    ("exposure", "LocalExposure2012"),
+    ("contrast", "LocalContrast2012"),
+    ("highlights", "LocalHighlights2012"),
+    ("shadows", "LocalShadows2012"),
+    ("whites", "LocalWhites2012"),
+    ("blacks", "LocalBlacks2012"),
+    ("temp", "LocalTemperature"),
+    ("tint", "LocalTint"),
+    ("hue", "LocalHue"),
+    ("saturation", "LocalSaturation"),
+    ("texture", "LocalTexture"),
+    ("clarity", "LocalClarity2012"),
+    ("dehaze", "LocalDehaze"),
+    ("sharpness", "LocalSharpness"),
+    ("noise", "LocalLuminanceNoise"),
+    ("moire", "LocalMoire"),
+    ("defringe", "LocalDefringe"),
+];
+
+/// masks.js masksToCrs: Lightroom's own (version 6 to 10) mask records, which
+/// current Lightroom still reads: one correction per mask, filed under its
+/// first shape's kind.
+pub fn masks_to_crs(masks: &[serde_json::Value]) -> BTreeMap<String, String> {
+    use crate::masks::adj_of;
+    let f6 = |v: f64| to_fixed(v, 6);
+    let n = |p: &serde_json::Value, k: &str| p[k].as_f64().unwrap_or(0.0);
+    let attrs = |o: &[(&str, String)]| o.iter().map(|(k, v)| format!(" crs:{k}=\"{v}\"")).collect::<String>();
+    let truthy = |v: &serde_json::Value| match v {
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Null => false,
+        serde_json::Value::Number(x) => x.as_f64().is_some_and(|f| f != 0.0),
+        serde_json::Value::String(s) => !s.is_empty(),
+        _ => true,
+    };
+    let mut groups: Vec<(&str, Vec<String>)> = vec![("GradientBasedCorrections", vec![]), ("CircularGradientBasedCorrections", vec![]), ("PaintBasedCorrections", vec![])];
+    for m in masks {
+        let empty = Vec::new();
+        let shapes: Vec<&serde_json::Value> = m["parts"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .filter(|p| p["type"] != "luminance" && p["type"] != "ai" && p["placed"] != serde_json::Value::Bool(false))
+            .collect();
+        if shapes.is_empty() {
+            continue;
+        }
+        let mut local: Vec<(&str, String)> = LOCAL_CRS.iter().map(|(k, crs)| (*crs, f6(if *k == "exposure" { adj_of(m, k) / 4.0 } else { adj_of(m, k) / 100.0 }))).collect();
+        if m["tint"].is_object() && !truthy(&m["off"]["color"]) {
+            local.push(("LocalToningHue", f6(n(&m["tint"], "hue"))));
+            local.push(("LocalToningSaturation", f6(n(&m["tint"], "sat") / 100.0)));
+        }
+        let mut entries = Vec::new();
+        for p in &shapes {
+            let value = if p["mode"] == "subtract" { 0.0 } else { 1.0 };
+            match p["type"].as_str().unwrap_or("") {
+                "linear" => entries.push(format!(
+                    "<rdf:li{}/>",
+                    attrs(&[("What", "Mask/Gradient".into()), ("MaskValue", f6(value)), ("ZeroX", f6(n(p, "x1"))), ("ZeroY", f6(n(p, "y1"))), ("FullX", f6(n(p, "x0"))), ("FullY", f6(n(p, "y0")))])
+                )),
+                "radial" => {
+                    let (cx, cy, rx, ry) = (n(p, "cx"), n(p, "cy"), n(p, "rx"), n(p, "ry"));
+                    // As 3.x compares them (a mask without `invert` counts as differing from a part's false).
+                    let flipped = m.get("invert") != p.get("invert");
+                    entries.push(format!(
+                        "<rdf:li{}/>",
+                        attrs(&[
+                            ("What", "Mask/CircularGradient".into()),
+                            ("MaskValue", f6(value)),
+                            ("Top", f6(cy - ry)),
+                            ("Left", f6(cx - rx)),
+                            ("Bottom", f6(cy + ry)),
+                            ("Right", f6(cx + rx)),
+                            ("Angle", f6(n(p, "angle"))),
+                            ("Midpoint", "50".into()),
+                            ("Roundness", "0".into()),
+                            ("Feather", format!("{}", js_round(n(p, "feather")) as i64)),
+                            ("Flipped", if flipped { "true" } else { "false" }.into()),
+                        ])
+                    ));
+                }
+                _ => {
+                    for st in p["strokes"].as_array().unwrap_or(&empty) {
+                        let dabs: String = st["pts"].as_array().unwrap_or(&empty).iter().map(|q| format!("<rdf:li>d {} {}</rdf:li>", f6(q[0].as_f64().unwrap_or(0.0)), f6(q[1].as_f64().unwrap_or(0.0)))).collect();
+                        let erase = truthy(&st["erase"]) || p["mode"] == "subtract";
+                        entries.push(format!(
+                            "<rdf:li{}><crs:Dabs><rdf:Seq>{dabs}</rdf:Seq></crs:Dabs></rdf:li>",
+                            attrs(&[
+                                ("What", "Mask/Paint".into()),
+                                ("MaskValue", f6(if erase { 0.0 } else { 1.0 })),
+                                ("Radius", f6(n(st, "size"))),
+                                ("Flow", f6(n(st, "flow") / 100.0)),
+                                ("CenterWeight", f6(1.0 - n(st, "feather") / 100.0)),
+                            ])
+                        ));
+                    }
+                }
+            }
+        }
+        let kind = match shapes[0]["type"].as_str() {
+            Some("linear") => 0,
+            Some("radial") => 1,
+            _ => 2,
+        };
+        let name: String = m["name"].as_str().unwrap_or("").chars().filter(|c| !"<>&\"".contains(*c)).collect();
+        let head = attrs(&[
+            ("What", "Correction".into()),
+            ("CorrectionAmount", f6(m["amount"].as_f64().unwrap_or(100.0) / 100.0)),
+            ("CorrectionActive", if truthy(&m["hidden"]) { "false" } else { "true" }.into()),
+            ("CorrectionName", name),
+        ]);
+        groups[kind].1.push(format!("<rdf:li><rdf:Description{head}{}><crs:CorrectionMasks><rdf:Seq>{}</rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li>", attrs(&local), entries.join("")));
+    }
+    groups.into_iter().map(|(k, list)| (k.to_string(), if list.is_empty() { String::new() } else { format!("<rdf:Seq>{}</rdf:Seq>", list.join("")) })).collect()
 }
 
 /// develop_save: the sidecar's text with these settings in it (`old`: what's there now).
@@ -182,6 +349,9 @@ pub fn apply(old: Option<String>, x: &Xmp) -> String {
     }
     for (name, items) in &x.seqs {
         doc.set_seq("crs", name, items, xmp::CRS_NS);
+    }
+    for (name, inner) in &x.xml {
+        doc.set_xml("crs", name, inner, xmp::CRS_NS);
     }
     for (name, v) in &x.own {
         if v.is_empty() {
@@ -260,10 +430,12 @@ fn matches_3x_to_xmp() {
     s.wb = "Custom".into();
     s.tone_map = "agx".into();
     s.curves[0] = vec![[0.0, 0.0], [128.0, 140.0], [255.0, 255.0]];
+    s.masks = want["masks"].as_array().cloned().unwrap_or_default();
+    s.set("aiDenoise", 40.0);
     let x = to_xmp(&s);
-    let got = serde_json::json!({ "set": x.set, "remove": x.remove, "seqs": x.seqs, "own": x.own });
+    let got = serde_json::json!({ "set": x.set, "remove": x.remove, "seqs": x.seqs, "own": x.own, "xml": x.xml });
     let mut bad = Vec::new();
-    for part in ["set", "own", "seqs"] {
+    for part in ["set", "own", "seqs", "xml"] {
         let (w, g) = (want[part].as_object().unwrap(), got[part].as_object().unwrap());
         for (k, v) in w {
             if g.get(k) != Some(v) {

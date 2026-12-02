@@ -1,0 +1,21 @@
+[package]
+name = "flightroom-ai"
+version = "0.1.0"
+description = "Flightroom 4.0's on-device AI: masks and AI Denoise with ONNX Runtime (the models 3.x downloads)"
+edition = "2021"
+publish = false
+
+[dependencies]
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+half = "2"
+sha1 = "0.10"
+ureq = "3"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "directml", "half"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+libloading = "0.8"

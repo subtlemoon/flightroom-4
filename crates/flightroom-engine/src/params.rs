@@ -170,6 +170,8 @@ pub struct Settings {
     pub curves: [Curve; 4],
     pub crop: Option<Crop>,
     pub masks: Vec<Value>,
+    /// The sidecar has Flightroom's own masks (so Lightroom's mask records are Flightroom's to write).
+    pub masks_owned: bool,
     pub layers: Vec<Value>,
 }
 
@@ -216,6 +218,7 @@ impl Settings {
             curves: std::array::from_fn(|_| LINEAR_CURVE.to_vec()),
             crop: None,
             masks: Vec::new(),
+            masks_owned: false,
             layers: Vec::new(),
         }
     }
@@ -302,6 +305,7 @@ impl Settings {
             }
         }
         if let Some(m) = own.get("Masks") {
+            s.masks_owned = true;
             s.masks = serde_json::from_str::<Value>(m)
                 .ok()
                 .and_then(|v| v.as_array().cloned())
@@ -347,7 +351,7 @@ impl Settings {
                 }
                 "masks" => self.masks = v.as_array().cloned().unwrap_or_default(),
                 "layers" => self.layers = v.as_array().cloned().unwrap_or_default(),
-                "masksOwned" => {}
+                "masksOwned" => self.masks_owned = v.as_bool().unwrap_or(false),
                 _ => match v {
                     Value::Number(x) => self.set(k, x.as_f64().unwrap_or(0.0)),
                     Value::Bool(b) => self.set(k, if *b { 1.0 } else { 0.0 }),
