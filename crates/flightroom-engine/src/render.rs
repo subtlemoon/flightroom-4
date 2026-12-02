@@ -10,11 +10,12 @@ use crate::luts::{self, GlowPlan, CURVE_SIZE, HUE_SIZE, LEVELS};
 use crate::params::{Crop, Settings};
 use crate::profile::{self, adobe_rendering, dcp_transform, hue_sat_for, hue_sat_pixels, tone_table, Rendering, TONE_SIZE};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const GUIDE_EDGE: f64 = 320.0;
 const CNR_DIV: f64 = 110.0;
-pub const MAX_MASKS: usize = 16;
+pub use crate::masks::MAX_MASKS;
 /// Rows of the hue texture: the mixer's, then a look's table (looks.js HUE_ROWS).
 pub const HUE_ROWS: u32 = 764;
 
@@ -374,6 +375,31 @@ pub struct Renderer<'g> {
     air_y: Option<f64>,
     key_l: Option<f64>,
     span_l: f64,
+    /// The shown masks of the settings being drawn (copied: the settings hold them as JSON).
+    masks: Vec<serde_json::Value>,
+    rasters: crate::masks::Rasters,
+    /// Mask textures, four masks to one (RGBA), with the images in them.
+    mask_tex: Vec<(Tex, Vec<Arc<Vec<u8>>>)>,
+    mask_curve_key: Vec<Option<[Vec<[f64; 2]>; 4]>>,
+    /// How the selected mask is shown on screen (none: not shown).
+    pub mask_view: Option<MaskView>,
+}
+
+/// The mask overlay (renderer.js maskUniforms' `view`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskView {
+    /// The mask's id.
+    pub id: String,
+    pub color: [f64; 3],
+    pub opacity: f64,
+    /// 0 color, 1 both, 2 outline, 3 matte, 4 image (MASK_STYLES).
+    pub style: f64,
+    pub line: f64,
+    /// An AI selection (drawn without the soft edge).
+    pub ai: bool,
+    /// Showing what Point Color picks.
+    pub point: bool,
+    pub no_overlay: bool,
 }
 
 impl<'g> Renderer<'g> {
@@ -406,6 +432,11 @@ impl<'g> Renderer<'g> {
             air_y: None,
             key_l: None,
             span_l: 0.0,
+            masks: Vec::new(),
+            rasters: Default::default(),
+            mask_tex: Vec::new(),
+            mask_curve_key: Vec::new(),
+            mask_view: None,
         };
         let rows = 1 + MAX_MASKS as u32;
         r.curve_tex = r.texture(Fmt::Rgba16f, CURVE_SIZE as u32, rows, &vec![0.0; CURVE_SIZE * rows as usize * 4], Filter::Linear, Wrap::Clamp);
@@ -607,7 +638,7 @@ impl<'g> Renderer<'g> {
     }
 
     fn update_chroma(&mut self, info: &Info, s: &Settings) {
-        if !(s.g("nrColor") > 0.0) {
+        if !(s.g("nrColor") > 0.0 || self.masks.iter().any(|m| crate::masks::adj_of(m, "moire") > 0.0)) {
             self.chroma_on = false;
             return;
         }
@@ -646,7 +677,7 @@ impl<'g> Renderer<'g> {
     }
 
     fn update_glow(&mut self, info: &Info, s: &Settings, geo: &Geometry) {
-        if !luts::glow_used(s) {
+        if !(luts::glow_used(s) || self.masks.iter().any(|m| crate::masks::adj_of(m, "glow") > 0.0)) {
             self.glow_on = false;
             return;
         }
@@ -775,7 +806,8 @@ impl<'g> Renderer<'g> {
 
     /// What the adaptive sliders need from the photo itself (Dehaze's airlight, the middle brightness).
     fn measure(&mut self, s: &Settings) {
-        if s.g("dehaze") != 0.0 && self.air_y.is_none() {
+        let mask_dehaze = self.masks.iter().any(|m| m["adj"]["dehaze"].as_f64().is_some_and(|v| v != 0.0));
+        if (s.g("dehaze") != 0.0 || mask_dehaze) && self.air_y.is_none() {
             let lum = self.guide_lum();
             let v = lum[(lum.len() as f64 * 0.995).floor() as usize] as f64;
             self.air_y = Some(1f64.min(2f64.powf(v)));
@@ -792,9 +824,6 @@ impl<'g> Renderer<'g> {
 
     /// Everything a render of these settings measures.
     pub fn prepare(&mut self, info: &Info, s: &Settings) -> Result<(), String> {
-        if !s.masks.iter().all(|m| m["hidden"].as_bool().unwrap_or(false)) {
-            return Err("masks aren't drawn by 4.0 yet".into());
-        }
         if !s.look.is_empty() {
             return Err("looks aren't drawn by 4.0 yet".into());
         }
@@ -802,6 +831,7 @@ impl<'g> Renderer<'g> {
             return Err("Retouch layers aren't drawn by 4.0 yet".into());
         }
         self.update_guide(info, s);
+        self.masks = crate::masks::shown(&s.masks).into_iter().cloned().collect();
         self.measure(s);
         Ok(())
     }
@@ -830,8 +860,12 @@ impl<'g> Renderer<'g> {
     pub fn render(&mut self, info: &Info, s: &Settings, geo: &Geometry, frame: &Frame, out2frame: &Mat, target: &Target) -> Result<(), String> {
         self.prepare(info, s)?;
         self.update_luts(s, info);
+        self.update_masks(geo);
         self.update_glow(info, s, geo);
         self.update_chroma(info, s);
+        if !self.masks.is_empty() {
+            self.update_mask_curves();
+        }
         self.measure(s);
         let out2ori = mm(&geo.frame_to_oriented(frame), out2frame);
         self.draw_photo(info, s, geo, frame, out2frame, &out2ori, target);
@@ -962,27 +996,97 @@ impl<'g> Renderer<'g> {
             ("uMelissa", f(0.0)),
             ("uOriSize", v([geo.ow, geo.oh])),
         ]);
-        // No masks yet: maskUniforms with none.
-        let zeros = vec![0f32; MAX_MASKS * 4];
+        // maskUniforms, in its order.
+        let shown: Vec<&serde_json::Value> = self.masks.iter().collect();
+        let mut mu: HashMap<&str, Vec<f32>> = crate::masks::uniforms(&shown, geo.ow, geo.oh).into_iter().collect();
         for k in ["uME", "uMF", "uMP", "uMQ", "uMS"] {
-            us.push((k, Uv::W(zeros.clone())));
+            us.push((k, Uv::W(mu.remove(k).unwrap())));
         }
-        us.extend([("uPointView", f(-1.0)), ("uMaskN", f(0.0))]);
-        for k in ["uMask0", "uMask1", "uMask2", "uMask3"] {
-            us.push((k, Uv::T(b)));
+        let view = self.mask_view.as_ref();
+        let sel = view.and_then(|w| self.masks.iter().position(|m| m["id"].as_str() == Some(&w.id))).map_or(-1.0, |i| i as f64);
+        let n = self.masks.len();
+        us.extend([("uPointView", f(if view.is_some_and(|w| w.point) { sel } else { -1.0 })), ("uMaskN", f(n as f64))]);
+        for (i, k) in ["uMask0", "uMask1", "uMask2", "uMask3"].into_iter().enumerate() {
+            us.push((k, Uv::T(if n > i * 4 { &self.mask_tex[i].0 } else { b })));
         }
         for k in ["uMA", "uMB", "uMC", "uMD", "uMR"] {
-            us.push((k, Uv::W(zeros.clone())));
+            us.push((k, Uv::W(mu.remove(k).unwrap())));
         }
         us.extend([
-            ("uMaskView", f(-1.0)),
-            ("uMaskColor", v([1.0, 0.2, 0.3])),
-            ("uMaskOpacity", f(0.0)),
-            ("uMaskStyle", f(0.0)),
-            ("uMaskLine", f(1.5)),
-            ("uMaskFeather", f(1.0)),
+            ("uMaskView", f(if view.is_some_and(|w| w.no_overlay) { -1.0 } else { sel })),
+            ("uMaskColor", v(view.map_or([1.0, 0.2, 0.3], |w| w.color))),
+            ("uMaskOpacity", f(view.map_or(0.0, |w| w.opacity))),
+            ("uMaskStyle", f(view.map_or(0.0, |w| w.style))),
+            ("uMaskLine", f(view.map_or(1.5, |w| if w.line != 0.0 { w.line } else { 1.5 }))),
+            ("uMaskFeather", f(if view.is_some_and(|w| w.ai) { 0.0 } else { 1.0 })),
         ]);
         self.draw("final", target, &us);
+    }
+
+    /// Puts the shown masks on the graphics card, four to a texture (one per
+    /// channel); sent again only when a mask's shape changes.
+    fn update_masks(&mut self, geo: &Geometry) {
+        // Textures stay when fewer masks are shown (Before / After), until forget_masks.
+        let groups = self.masks.len().div_ceil(4);
+        if self.masks.is_empty() {
+            return;
+        }
+        let rasters: Vec<crate::masks::Raster> = self.masks.iter().map(|m| self.rasters.get(m, geo.ow, geo.oh)).collect();
+        for t in 0..groups {
+            let group = &rasters[t * 4..(t * 4 + 4).min(rasters.len())];
+            let (w, h) = (group[0].w, group[0].h);
+            if let Some((tex, had)) = self.mask_tex.get(t) {
+                if tex.w == w && tex.h == h && had.len() == group.len() && had.iter().zip(group).all(|(a, b)| Arc::ptr_eq(a, &b.data)) {
+                    continue;
+                }
+            }
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for (c, r) in group.iter().enumerate() {
+                for (i, v) in r.data.iter().enumerate() {
+                    px[i * 4 + c] = *v;
+                }
+            }
+            let data: Vec<Arc<Vec<u8>>> = group.iter().map(|r| r.data.clone()).collect();
+            if self.log.is_some() {
+                self.note(Logged::Data { tex: (w, h, Fmt::Rgba8), rect: [0, 0, w, h], data: px.iter().map(|v| *v as f32).collect() });
+            }
+            match self.mask_tex.get_mut(t) {
+                Some((tex, had)) if tex.w == w && tex.h == h => {
+                    self.gpu.upload(tex, 0, 0, w, h, Data::U8(&px));
+                    *had = data;
+                }
+                _ => {
+                    let tex = self.gpu.texture(Fmt::Rgba8, w, h, Some(Data::U8(&px)), Filter::Linear, Wrap::Clamp, false);
+                    if t < self.mask_tex.len() {
+                        self.mask_tex[t] = (tex, data);
+                    } else {
+                        self.mask_tex.push((tex, data));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each mask's own curve (Curve section), one row per mask after the photo's.
+    fn update_mask_curves(&mut self) {
+        let key: Vec<Option<[Vec<[f64; 2]>; 4]>> = self.masks.iter().map(crate::masks::curves).collect();
+        if key == self.mask_curve_key {
+            return;
+        }
+        for (i, c) in key.iter().enumerate() {
+            if let Some(c) = c {
+                let t = luts::curve_table_of(c);
+                self.upload(&self.curve_tex, 0, i as u32 + 1, CURVE_SIZE as u32, 1, &t);
+            }
+        }
+        self.mask_curve_key = key;
+    }
+
+    /// Lets go of the mask images (another photo, or leaving Develop).
+    pub fn forget_masks(&mut self) {
+        self.rasters.clear();
+        self.mask_tex.clear();
+        self.mask_curve_key.clear();
     }
 
     /// Renders a w x h tile and returns its 8-bit pixels (bottom row first).

@@ -48,14 +48,20 @@ fn stats(px: &[u8], w: usize, h: usize) -> [[f64; 2]; 3] {
     out
 }
 
+/// A table's floats; 8-bit data (mask images) as their values 0-255.
 fn f32s(bin: &[u8], d: &Value) -> Option<Vec<f32>> {
-    if d["type"] != "f32" {
-        return None;
-    }
     let off = d["off"].as_u64()? as usize;
     let len = d["len"].as_u64()? as usize;
-    Some(bin[off..off + len * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    match d["type"].as_str()? {
+        "f32" => Some(bin[off..off + len * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()),
+        "u8" => Some(bin[off..off + len].iter().map(|v| *v as f32).collect()),
+        _ => None,
+    }
 }
+
+/// Mask images may be off by this many levels (3.x draws them with a canvas,
+/// whose gradients and brush blending round a little differently).
+pub const MASK_LEVELS: f32 = 2.0;
 
 /// 3.x's log in the renderer's terms: draws (textures by size and format) and float tables.
 fn recorded(log: &[Value], bin: &[u8]) -> Vec<Logged> {
@@ -177,6 +183,19 @@ pub fn compare(mine: &[Logged], theirs: &[Logged], tol: u32) -> Vec<String> {
         let (Logged::Data { tex: t1, rect: r1, data: d1 }, Logged::Data { tex: t2, rect: r2, data: d2 }) = (x, y) else { continue };
         if t1 != t2 || r1 != r2 {
             out.push(format!("table {i}: {t1:?} {r1:?}, 3.x {t2:?} {r2:?}"));
+            continue;
+        }
+        if t1.2 == Fmt::Rgba8 {
+            // Mask images: how many levels apart, and how many pixels are more than MASK_LEVELS off.
+            let (mut most, mut over) = (0f32, 0usize);
+            for (a, b) in d1.iter().zip(d2) {
+                let d = (a - b).abs();
+                most = most.max(d);
+                over += (d > MASK_LEVELS) as usize;
+            }
+            if d1.len() != d2.len() || over * 1000 > d1.len() {
+                out.push(format!("mask image {i} {t1:?}: up to {most} levels apart, {over} of {} values over {MASK_LEVELS}", d1.len()));
+            }
             continue;
         }
         if let Some((d, at)) = worst(d1, d2) {
