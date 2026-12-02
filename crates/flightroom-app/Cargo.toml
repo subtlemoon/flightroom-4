@@ -11,6 +11,9 @@ path = "src/main.rs"
 [dependencies]
 flightroom-core = { path = "../flightroom-core" }
 flightroom-engine = { path = "../flightroom-engine" }
+flightroom-ai = { path = "../flightroom-ai" }
+flate2 = "1"
+base64 = "0.22"
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 egui = "0.37.0"
 egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }

@@ -15,7 +15,38 @@ pub fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("FR4_HOME") {
         return PathBuf::from(d);
     }
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join(ID)
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join(ID)
+}
+
+/// Where the AI models are: 3.x's models folder when 3.x has one (the same
+/// files, checked against their hashes, so they download once for both), else
+/// 4.0's own. FR4_AI overrides.
+pub fn models_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("FR4_AI") {
+        return PathBuf::from(d);
+    }
+    if std::env::var("FR4_HOME").is_err() {
+        if let Some(old) = dirs::data_local_dir().map(|d| d.join(OLD_ID).join("ai")) {
+            if old.is_dir() {
+                return old;
+            }
+        }
+    }
+    data_dir().join("ai")
+}
+
+/// AI Denoise results: 4.0 writes its own, and finds 3.x's too.
+pub fn denoise_dirs() -> (PathBuf, Vec<PathBuf>) {
+    let mine = data_dir().join("denoise");
+    let mut read = vec![mine.clone()];
+    if std::env::var("FR4_HOME").is_err() {
+        if let Some(old) = dirs::data_local_dir().map(|d| d.join(OLD_ID).join("denoise")) {
+            read.push(old);
+        }
+    }
+    (mine, read)
 }
 
 /// What the folder list on Culling's home page shows about a folder.
@@ -72,7 +103,10 @@ impl Config {
     }
 
     pub fn load() -> Config {
-        std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(Self::file())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
 
     pub fn save(&self) {

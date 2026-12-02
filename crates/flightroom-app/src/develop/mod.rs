@@ -3,6 +3,7 @@
 //! right, and the edits saved to the sidecar as 3.x writes them.
 
 mod engine;
+mod masking;
 pub mod panels;
 
 use crate::app::Shared;
@@ -23,11 +24,41 @@ const PANEL: f32 = 340.0;
 const CELL: f32 = 96.0;
 const STRIP: f32 = 112.0;
 
-const PROFILES: [(&str, &str); 4] = [("adobe", "Adobe Color"), ("standard", "Adobe Standard"), ("camera", "Camera Standard"), ("agx", "AgX (darktable)")];
-const WB_PRESETS: [(&str, f64, f64); 9] = [("As Shot", 0.0, 0.0), ("Auto", 0.0, 0.0), ("Daylight", 5500.0, 10.0), ("Cloudy", 6500.0, 10.0), ("Shade", 7500.0, 10.0), ("Tungsten", 2850.0, 0.0), ("Fluorescent", 3800.0, 21.0), ("Flash", 5500.0, 0.0), ("Custom", 0.0, 0.0)];
-const TONE_MAPPERS: [(&str, &str); 4] = [("none", "None"), ("sigmoid", "Sigmoid"), ("agx", "AgX"), ("filmic", "Filmic")];
-const VIGNETTE_STYLES: [(f64, &str); 3] = [(1.0, "Highlight Priority"), (2.0, "Color Priority"), (3.0, "Paint Overlay")];
-const GLOW_STYLES: [(f64, &str); 5] = [(2.0, "Bloom"), (1.0, "Diffusion"), (3.0, "Halation"), (4.0, "Motion"), (5.0, "Streak")];
+const PROFILES: [(&str, &str); 4] = [
+    ("adobe", "Adobe Color"),
+    ("standard", "Adobe Standard"),
+    ("camera", "Camera Standard"),
+    ("agx", "AgX (darktable)"),
+];
+const WB_PRESETS: [(&str, f64, f64); 9] = [
+    ("As Shot", 0.0, 0.0),
+    ("Auto", 0.0, 0.0),
+    ("Daylight", 5500.0, 10.0),
+    ("Cloudy", 6500.0, 10.0),
+    ("Shade", 7500.0, 10.0),
+    ("Tungsten", 2850.0, 0.0),
+    ("Fluorescent", 3800.0, 21.0),
+    ("Flash", 5500.0, 0.0),
+    ("Custom", 0.0, 0.0),
+];
+const TONE_MAPPERS: [(&str, &str); 4] = [
+    ("none", "None"),
+    ("sigmoid", "Sigmoid"),
+    ("agx", "AgX"),
+    ("filmic", "Filmic"),
+];
+const VIGNETTE_STYLES: [(f64, &str); 3] = [
+    (1.0, "Highlight Priority"),
+    (2.0, "Color Priority"),
+    (3.0, "Paint Overlay"),
+];
+const GLOW_STYLES: [(f64, &str); 5] = [
+    (2.0, "Bloom"),
+    (1.0, "Diffusion"),
+    (3.0, "Halation"),
+    (4.0, "Motion"),
+    (5.0, "Streak"),
+];
 const MIX_COLORS: [egui::Color32; 8] = [
     egui::Color32::from_rgb(0xe5, 0x4b, 0x4b),
     egui::Color32::from_rgb(0xf0, 0x8a, 0x3c),
@@ -47,6 +78,10 @@ struct Open {
     problem: Option<String>,
     frame: [f64; 2],
     camera: String,
+    denoised: bool,
+    raw_file: bool,
+    sensor: [f64; 2],
+    orientation: u32,
 }
 
 struct Shown {
@@ -67,7 +102,13 @@ pub struct Develop {
     error: Option<String>,
     shown: Option<Shown>,
     gen: u64,
-    sent: Option<(u32, u32, Place, bool)>,
+    sent: Option<(
+        u32,
+        u32,
+        Place,
+        bool,
+        Option<flightroom_engine::render::MaskView>,
+    )>,
     dirty: bool,
     /// The point of the frame at the stage's centre while zoomed (fractions of the frame).
     zoom: Option<(f64, f64)>,
@@ -83,6 +124,11 @@ pub struct Develop {
     save_at: Option<Instant>,
     hist: Box<[[u32; 256]; 3]>,
     scroll_strip: bool,
+    mk: masking::Masking,
+    /// AI Denoise running: tiles done, of how many, since when.
+    dn_run: Option<(usize, usize, Instant)>,
+    /// Its download just finished: start it.
+    denoise_wanted: bool,
 }
 
 impl Develop {
@@ -111,7 +157,26 @@ impl Develop {
             save_at: None,
             hist: Box::new([[0; 256]; 3]),
             scroll_strip: true,
+            mk: masking::Masking::new(std::sync::Arc::new(flightroom_ai::Ai::new(
+                crate::config::models_dir(),
+            ))),
+            dn_run: None,
+            denoise_wanted: false,
         }
+    }
+
+    /// The AI (for Settings).
+    /// Screenshot test: shows the masks panel and asks for one AI mask.
+    #[cfg(test)]
+    pub fn test_mask(&mut self, kind: Option<&str>) {
+        self.mk.on = true;
+        if let Some(k) = kind {
+            self.run_ai(k, None);
+        }
+    }
+
+    pub fn ai(&self) -> std::sync::Arc<flightroom_ai::Ai> {
+        self.mk.ai.clone()
     }
 
     pub fn has_photo(&self) -> bool {
@@ -128,29 +193,47 @@ impl Develop {
     }
 
     fn engine(&mut self, ctx: &egui::Context) -> &Engine {
-        self.engine.get_or_insert_with(|| Engine::start(ctx.clone()))
+        let ai = self.mk.ai.clone();
+        self.engine.get_or_insert_with(|| {
+            let (write, read) = crate::config::denoise_dirs();
+            Engine::start(ctx.clone(), ai, engine::DenoiseDirs { write, read })
+        })
     }
 
     fn load(&mut self, ctx: &egui::Context) {
-        let Some(p) = self.list.get(self.cur).cloned() else { return };
-        if self.open.as_ref().is_some_and(|o| o.id == p.id) || self.loading.as_deref() == Some(p.id.as_str()) {
+        let Some(p) = self.list.get(self.cur).cloned() else {
+            return;
+        };
+        if self.open.as_ref().is_some_and(|o| o.id == p.id)
+            || self.loading.as_deref() == Some(p.id.as_str())
+        {
             return;
         }
         self.open = None;
         self.shown = None;
         self.zoom = None;
+        self.mk.photo_changed();
         self.sent = None;
         self.error = None;
         self.undo.clear();
         self.redo.clear();
-        let file = p.raw.clone().unwrap_or_else(|| library::photo_file(&p.id).to_string());
-        if !flightroom_core::photolib::RAW_EXTS.contains(&flightroom_core::photolib::ext_of(&file).as_str()) {
+        let file = p
+            .raw
+            .clone()
+            .unwrap_or_else(|| library::photo_file(&p.id).to_string());
+        if !flightroom_core::photolib::RAW_EXTS
+            .contains(&flightroom_core::photolib::ext_of(&file).as_str())
+        {
             self.error = Some("4.0 develops RAW files for now. JPEG, HEIC and the rest come later: 3.x develops them.".into());
             return;
         }
         let sidecar = library::read_sidecar(Path::new(&p.sidecar)).ok().flatten();
         self.loading = Some(p.id.clone());
-        self.engine(ctx).send(Job::Open { id: p.id.clone(), path: file.into(), sidecar });
+        self.engine(ctx).send(Job::Open {
+            id: p.id.clone(),
+            path: file.into(),
+            sidecar,
+        });
     }
 
     fn go(&mut self, sh: &mut Shared, ctx: &egui::Context, to: isize) {
@@ -158,6 +241,10 @@ impl Develop {
             return;
         }
         let to = to.clamp(0, self.list.len() as isize - 1) as usize;
+        if to != self.cur && self.dn_run.is_some() {
+            sh.say("AI Denoise is running: cancel it first to go to another photo".into());
+            return;
+        }
         if to != self.cur {
             self.flush(sh);
             self.cur = to;
@@ -191,19 +278,45 @@ impl Develop {
                         continue;
                     }
                     self.loading = None;
-                    let sidecar = self.list.iter().find(|p| p.id == o.id).map(|p| p.sidecar.clone()).unwrap_or_default();
-                    self.open = Some(Open { id: o.id, sidecar, as_shot: o.as_shot, s: o.settings, problem: o.problem, frame: o.frame, camera: o.camera });
+                    let sidecar = self
+                        .list
+                        .iter()
+                        .find(|p| p.id == o.id)
+                        .map(|p| p.sidecar.clone())
+                        .unwrap_or_default();
+                    self.open = Some(Open {
+                        id: o.id,
+                        sidecar,
+                        as_shot: o.as_shot,
+                        s: o.settings,
+                        problem: o.problem,
+                        frame: o.frame,
+                        camera: o.camera,
+                        denoised: o.denoised,
+                        raw_file: o.raw_file,
+                        sensor: o.sensor,
+                        orientation: o.orientation,
+                    });
                     self.dirty = true;
                 }
-                Done::Drawn { gen, id, w, h, rgba, place, full } => {
+                Done::Drawn {
+                    gen,
+                    id,
+                    w,
+                    h,
+                    rgba,
+                    place,
+                    full,
+                } => {
                     if self.open.as_ref().is_none_or(|o| o.id != id) || gen + 50 < self.gen {
                         continue;
                     }
-                    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                    let img =
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                     if place == Place::Fit {
                         self.histogram(&rgba);
                     }
-                    let before = self.sent.is_some_and(|s| s.3);
+                    let before = self.sent.as_ref().is_some_and(|s| s.3);
                     match &mut self.shown {
                         Some(s) if s.size == [w, h] => {
                             s.tex.set(img, egui::TextureOptions::LINEAR);
@@ -212,9 +325,54 @@ impl Develop {
                             s.before = before;
                         }
                         _ => {
-                            let tex = ctx.load_texture("develop", img, egui::TextureOptions::LINEAR);
-                            self.shown = Some(Shown { tex, size: [w, h], place, full, before });
+                            let tex =
+                                ctx.load_texture("develop", img, egui::TextureOptions::LINEAR);
+                            self.shown = Some(Shown {
+                                tex,
+                                size: [w, h],
+                                place,
+                                full,
+                                before,
+                            });
                         }
+                    }
+                }
+                Done::AiMasks {
+                    id,
+                    task,
+                    w,
+                    h,
+                    masks,
+                    secs,
+                } => self.ai_masks(sh, id, task, w, h, masks, secs),
+                Done::AiFailed { err, .. } => self.ai_failed(sh, err),
+                Done::DenoiseProgress { id, done, total } => {
+                    if self.open.as_ref().is_some_and(|o| o.id == id) {
+                        if let Some(r) = &mut self.dn_run {
+                            r.0 = done;
+                            r.1 = total;
+                        }
+                    }
+                }
+                Done::Denoised { id } => {
+                    self.dn_run = None;
+                    if let Some(o) = self.open.as_mut().filter(|o| o.id == id) {
+                        o.denoised = true;
+                    }
+                    if self
+                        .open
+                        .as_ref()
+                        .is_some_and(|o| o.id == id && o.s.g("aiDenoise") == 0.0)
+                    {
+                        self.change(|s| s.set("aiDenoise", 50.0), true);
+                    }
+                    self.dirty = true;
+                    sh.say("AI Denoise is done".into());
+                }
+                Done::DenoiseFailed { err, .. } => {
+                    self.dn_run = None;
+                    if err != "cancelled" {
+                        sh.say(format!("AI Denoise didn't work: {err}"));
                     }
                 }
                 Done::Failed { id, err } => {
@@ -275,11 +433,53 @@ impl Develop {
             });
             return;
         }
+        self.take_ai(sh);
+        if std::mem::take(&mut self.denoise_wanted) {
+            self.start_denoise(&ctx);
+        }
+        self.download_dialog(&ctx);
+        if self.dn_run.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         self.keys(ui, sh);
-        egui::Panel::top("dev-bar").exact_size(64.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.bar(ui));
-        egui::Panel::right("dev-panel").exact_size(PANEL).frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.panel(ui));
-        egui::Panel::bottom("dev-strip").exact_size(STRIP).frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.filmstrip(ui, sh));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(ui, |ui| self.stage(ui));
+        egui::Panel::top("dev-bar")
+            .exact_size(64.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .stroke(Stroke::new(1.0, LINE)),
+            )
+            .show(ui, |ui| self.bar(ui));
+        if self.mk.on {
+            egui::Panel::left("dev-masks")
+                .exact_size(260.0)
+                .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+                .show(ui, |ui| self.mask_panel(ui));
+        }
+        egui::Panel::right("dev-panel")
+            .exact_size(PANEL)
+            .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+            .show(ui, |ui| {
+                if self.mk.on {
+                    self.histogram_ui(ui);
+                    self.mask_adjust(ui);
+                } else {
+                    self.panel(ui);
+                }
+            });
+        egui::Panel::bottom("dev-strip")
+            .exact_size(STRIP)
+            .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+            .show(ui, |ui| self.filmstrip(ui, sh));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(STAGE))
+            .show(ui, |ui| self.stage(ui));
     }
 
     fn keys(&mut self, ui: &mut Ui, sh: &mut Shared) {
@@ -289,19 +489,38 @@ impl Develop {
         let ctx = ui.ctx().clone();
         let ev = ui.input(|i| i.events.clone());
         for e in ev {
-            let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { continue };
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = e
+            else {
+                continue;
+            };
             match key {
                 Key::Z if modifiers.command && !modifiers.shift => self.step_undo(true),
                 Key::Z if modifiers.command && modifiers.shift => self.step_undo(false),
                 Key::Y if modifiers.command => self.step_undo(false),
+                Key::M if !modifiers.command && !modifiers.shift => self.mk.on = !self.mk.on,
+                Key::O if !modifiers.command => self.mk.overlay = !self.mk.overlay,
+                Key::Escape if self.mk.on => self.mk.on = false,
                 Key::Backslash => {
                     self.before = !self.before;
                     self.dirty = true;
                 }
                 Key::ArrowRight if !modifiers.command => self.go(sh, &ctx, self.cur as isize + 1),
                 Key::ArrowLeft if !modifiers.command => self.go(sh, &ctx, self.cur as isize - 1),
-                Key::Space => self.zoom = if self.zoom.is_some() { None } else { Some((0.5, 0.5)) },
-                Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 if !modifiers.command => {
+                Key::Space => {
+                    self.zoom = if self.zoom.is_some() {
+                        None
+                    } else {
+                        Some((0.5, 0.5))
+                    }
+                }
+                Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5
+                    if !modifiers.command =>
+                {
                     let n = match key {
                         Key::Num1 => 1,
                         Key::Num2 => 2,
@@ -314,7 +533,11 @@ impl Develop {
                         p.rating = Some(n);
                         let p = p.clone();
                         sh.rate(p, n);
-                        sh.say(if n > 0 { format!("{} saved", "★".repeat(n as usize)) } else { "Stars cleared".into() });
+                        sh.say(if n > 0 {
+                            format!("{} saved", "★".repeat(n as usize))
+                        } else {
+                            "Stars cleared".into()
+                        });
                     }
                 }
                 _ => {}
@@ -324,7 +547,11 @@ impl Develop {
 
     fn step_undo(&mut self, back: bool) {
         let Some(o) = self.open.as_mut() else { return };
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
         if let Some(s) = from.pop() {
             to.push(std::mem::replace(&mut o.s, s));
             self.dirty = true;
@@ -337,9 +564,18 @@ impl Develop {
             let p = self.list.get(self.cur).cloned();
             ui.vertical(|ui| {
                 ui.add_space(12.0);
-                ui.label(egui::RichText::new(p.as_ref().map(|p| p.label()).unwrap_or_default()).font(theme::semibold(15.0)).color(TEXT));
+                ui.label(
+                    egui::RichText::new(p.as_ref().map(|p| p.label()).unwrap_or_default())
+                        .font(theme::semibold(15.0))
+                        .color(TEXT),
+                );
                 let sub = match &self.open {
-                    Some(o) => format!("{} of {} · {}", self.cur + 1, self.list.len(), o.camera.trim()),
+                    Some(o) => format!(
+                        "{} of {} · {}",
+                        self.cur + 1,
+                        self.list.len(),
+                        o.camera.trim()
+                    ),
                     None => format!("{} of {}", self.cur + 1, self.list.len()),
                 };
                 ui.label(widgets::faint(sub));
@@ -347,10 +583,18 @@ impl Develop {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can_redo = !self.redo.is_empty();
                 let can_undo = !self.undo.is_empty();
-                if ui.add_enabled(can_redo, egui::Button::new("Redo")).on_hover_text("Ctrl+Shift+Z").clicked() {
+                if ui
+                    .add_enabled(can_redo, egui::Button::new("Redo"))
+                    .on_hover_text("Ctrl+Shift+Z")
+                    .clicked()
+                {
                     self.step_undo(false);
                 }
-                if ui.add_enabled(can_undo, egui::Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+                if ui
+                    .add_enabled(can_undo, egui::Button::new("Undo"))
+                    .on_hover_text("Ctrl+Z")
+                    .clicked()
+                {
                     self.step_undo(true);
                 }
                 ui.add_space(8.0);
@@ -358,7 +602,17 @@ impl Develop {
                 if widgets::segmented(ui, &mut z, &[(0, "Fit"), (1, "100%")]) {
                     self.zoom = if z == 1 { Some((0.5, 0.5)) } else { None };
                 }
-                if widgets::icon_toggle(ui, "compare", "Before and after (\\)", self.before).clicked() {
+                if ui
+                    .selectable_label(self.mk.on, "Masks")
+                    .on_hover_text("Masks (M)")
+                    .clicked()
+                {
+                    self.mk.on = !self.mk.on;
+                }
+                ui.add_space(4.0);
+                if widgets::icon_toggle(ui, "compare", "Before and after (\\)", self.before)
+                    .clicked()
+                {
                     self.before = !self.before;
                     self.dirty = true;
                 }
@@ -371,22 +625,83 @@ impl Develop {
         let rect = ui.max_rect();
         let ppp = ctx.pixels_per_point();
         let painter = ui.painter_at(rect);
-        let resp = ui.interact(rect, ui.scope_id().with("dev-stage"), Sense::click_and_drag());
+        let resp = ui.interact(
+            rect,
+            ui.scope_id().with("dev-stage"),
+            Sense::click_and_drag(),
+        );
         if let Some(e) = &self.error {
-            painter.text(rect.center(), Align2::CENTER_CENTER, e, FontId::proportional(14.0), MUTED);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                e,
+                FontId::proportional(14.0),
+                MUTED,
+            );
             return;
         }
         let Some(o) = &self.open else {
             if self.loading.is_some() {
-                painter.text(rect.center(), Align2::CENTER_CENTER, "Opening the RAW file…", FontId::proportional(14.0), MUTED);
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Opening the RAW file…",
+                    FontId::proportional(14.0),
+                    MUTED,
+                );
             }
             return;
         };
         let area = rect.shrink(16.0);
-        let (vw, vh) = ((area.width() * ppp).round().max(1.0) as u32, (area.height() * ppp).round().max(1.0) as u32);
+        let (vw, vh) = (
+            (area.width() * ppp).round().max(1.0) as u32,
+            (area.height() * ppp).round().max(1.0) as u32,
+        );
         let full = [o.frame[0].round().max(1.0), o.frame[1].round().max(1.0)];
+        // Where the developed frame sits on the stage, and the upright photo (0-1) in it.
+        let frame_rect = match self.zoom {
+            None => {
+                let k = (vw as f64 / full[0]).min(vh as f64 / full[1]).min(1.0);
+                egui::Rect::from_center_size(
+                    area.center(),
+                    egui::vec2((full[0] * k) as f32 / ppp, (full[1] * k) as f32 / ppp),
+                )
+            }
+            Some((cx, cy)) => {
+                let whole = egui::vec2(full[0] as f32 / ppp, full[1] as f32 / ppp);
+                egui::Rect::from_min_size(
+                    egui::pos2(
+                        rect.center().x - cx as f32 * whole.x,
+                        rect.center().y - cy as f32 * whole.y,
+                    ),
+                    whole,
+                )
+            }
+        };
+        let geo =
+            flightroom_engine::render::Geometry::new(o.sensor[0], o.sensor[1], o.orientation, None);
+        let f2o = geo.frame_to_oriented(&geo.frame(o.s.crop.as_ref()));
+        let o2f = flightroom_engine::color::inv3(&f2o);
+        let (ow, oh) = (geo.ow, geo.oh);
+        let to_screen = |u: f64, v: f64| {
+            let [fx, fy] = flightroom_engine::render::ap(&o2f, u * ow, v * oh);
+            egui::pos2(
+                frame_rect.left() + ((fx + 1.0) / 2.0) as f32 * frame_rect.width(),
+                frame_rect.top() + ((fy + 1.0) / 2.0) as f32 * frame_rect.height(),
+            )
+        };
+        let from_screen = |q: egui::Pos2| {
+            let fx = ((q.x - frame_rect.left()) / frame_rect.width()) as f64 * 2.0 - 1.0;
+            let fy = ((q.y - frame_rect.top()) / frame_rect.height()) as f64 * 2.0 - 1.0;
+            let [x, y] = flightroom_engine::render::ap(&f2o, fx, fy);
+            (x / ow, y / oh)
+        };
+        let on_handle = self.open.as_ref().is_some_and(|o| o.problem.is_none())
+            && self.shown.is_some()
+            && self.handles(ui, &resp, ow / oh, &to_screen, &from_screen);
+        let Some(o) = &self.open else { return };
         // Zoom in where clicked; drag to move around.
-        if resp.clicked() {
+        if resp.clicked() && !on_handle {
             match self.zoom {
                 Some(_) => self.zoom = None,
                 None => {
@@ -394,23 +709,41 @@ impl Develop {
                         let fr = fit_rect(area, s.full_aspect(full));
                         let fx = ((pos.x - fr.left()) / fr.width()).clamp(0.0, 1.0) as f64;
                         let fy = ((pos.y - fr.top()) / fr.height()).clamp(0.0, 1.0) as f64;
-                        let (dx, dy) = (((pos.x - rect.center().x) * ppp) as f64, ((pos.y - rect.center().y) * ppp) as f64);
+                        let (dx, dy) = (
+                            ((pos.x - rect.center().x) * ppp) as f64,
+                            ((pos.y - rect.center().y) * ppp) as f64,
+                        );
                         self.zoom = Some((fx - dx / full[0], fy - dy / full[1]));
                     }
                 }
             }
         }
         if let Some((cx, cy)) = &mut self.zoom {
-            if resp.dragged() {
+            if resp.dragged() && !on_handle {
                 let d = resp.drag_delta();
                 *cx -= (d.x * ppp) as f64 / full[0];
                 *cy -= (d.y * ppp) as f64 / full[1];
             }
-            let (hx, hy) = (rect.width() as f64 * ppp as f64 / 2.0 / full[0], rect.height() as f64 * ppp as f64 / 2.0 / full[1]);
-            *cx = if hx >= 0.5 { 0.5 } else { cx.clamp(hx, 1.0 - hx) };
-            *cy = if hy >= 0.5 { 0.5 } else { cy.clamp(hy, 1.0 - hy) };
-            ctx.set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
-        } else if resp.hovered() {
+            let (hx, hy) = (
+                rect.width() as f64 * ppp as f64 / 2.0 / full[0],
+                rect.height() as f64 * ppp as f64 / 2.0 / full[1],
+            );
+            *cx = if hx >= 0.5 {
+                0.5
+            } else {
+                cx.clamp(hx, 1.0 - hx)
+            };
+            *cy = if hy >= 0.5 {
+                0.5
+            } else {
+                cy.clamp(hy, 1.0 - hy)
+            };
+            ctx.set_cursor_icon(if resp.dragged() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        } else if resp.hovered() && !on_handle {
             ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
         }
         // What to draw: the photo fitted, or the part of it at 100% under the stage.
@@ -423,8 +756,9 @@ impl Develop {
                 (Place::Part { k: 1.0, tx, ty }, sw, sh)
             }
         };
-        let key = (rw, rh, want, self.before);
-        if self.dirty || self.sent != Some(key) {
+        let view = self.mask_view();
+        let key = (rw, rh, want, self.before, view.clone());
+        if self.dirty || self.sent.as_ref() != Some(&key) {
             self.dirty = false;
             self.sent = Some(key);
             self.gen += 1;
@@ -437,44 +771,107 @@ impl Develop {
             };
             let (gen, id) = (self.gen, o.id.clone());
             if let Some(e) = &self.engine {
-                e.send(Job::Draw { gen, id, s: Box::new(s), w: rw, h: rh, place: want });
+                e.send(Job::Draw {
+                    gen,
+                    id,
+                    s: Box::new(s),
+                    w: rw,
+                    h: rh,
+                    place: want,
+                    view: view.filter(|_| !self.before),
+                });
             }
         }
         let Some(s) = &self.shown else {
-            painter.text(rect.center(), Align2::CENTER_CENTER, "Developing…", FontId::proportional(14.0), MUTED);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Developing…",
+                FontId::proportional(14.0),
+                MUTED,
+            );
             return;
         };
         let size = egui::vec2(s.size[0] as f32 / ppp, s.size[1] as f32 / ppp);
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         match (s.place, self.zoom) {
             (Place::Fit, None) => {
-                painter.image(s.tex.id(), egui::Rect::from_center_size(area.center(), size), uv, egui::Color32::WHITE);
+                painter.image(
+                    s.tex.id(),
+                    egui::Rect::from_center_size(area.center(), size),
+                    uv,
+                    egui::Color32::WHITE,
+                );
             }
             (Place::Fit, Some((cx, cy))) => {
                 // The fitted picture stretched until the full-size part arrives.
                 let whole = egui::vec2(full[0] as f32 / ppp, full[1] as f32 / ppp);
-                let at = egui::pos2(rect.center().x - cx as f32 * whole.x, rect.center().y - cy as f32 * whole.y);
-                painter.image(s.tex.id(), egui::Rect::from_min_size(at, whole), uv, egui::Color32::WHITE);
+                let at = egui::pos2(
+                    rect.center().x - cx as f32 * whole.x,
+                    rect.center().y - cy as f32 * whole.y,
+                );
+                painter.image(
+                    s.tex.id(),
+                    egui::Rect::from_min_size(at, whole),
+                    uv,
+                    egui::Color32::WHITE,
+                );
             }
             (Place::Part { k, tx, ty }, Some((cx, cy))) => {
                 let scale = 1.0 / k as f32 / ppp;
-                let at = egui::pos2(rect.center().x + (tx as f32 - cx as f32 * full[0] as f32) * scale, rect.center().y + (ty as f32 - cy as f32 * full[1] as f32) * scale);
-                painter.image(s.tex.id(), egui::Rect::from_min_size(at, size), uv, egui::Color32::WHITE);
+                let at = egui::pos2(
+                    rect.center().x + (tx as f32 - cx as f32 * full[0] as f32) * scale,
+                    rect.center().y + (ty as f32 - cy as f32 * full[1] as f32) * scale,
+                );
+                painter.image(
+                    s.tex.id(),
+                    egui::Rect::from_min_size(at, size),
+                    uv,
+                    egui::Color32::WHITE,
+                );
             }
             (Place::Part { .. }, None) => {
                 // Zoomed out: shown again once the fitted one comes.
-                painter.text(rect.center(), Align2::CENTER_CENTER, "Developing…", FontId::proportional(14.0), MUTED);
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    "Developing…",
+                    FontId::proportional(14.0),
+                    MUTED,
+                );
             }
         }
         if s.before {
-            let r = egui::Rect::from_min_size(rect.min + egui::vec2(16.0, 16.0), egui::vec2(64.0, 26.0));
-            painter.rect_filled(r, CornerRadius::same(R), egui::Color32::from_black_alpha(150));
-            painter.text(r.center(), Align2::CENTER_CENTER, "Before", FontId::proportional(13.0), TEXT);
+            let r = egui::Rect::from_min_size(
+                rect.min + egui::vec2(16.0, 16.0),
+                egui::vec2(64.0, 26.0),
+            );
+            painter.rect_filled(
+                r,
+                CornerRadius::same(R),
+                egui::Color32::from_black_alpha(150),
+            );
+            painter.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                "Before",
+                FontId::proportional(13.0),
+                TEXT,
+            );
         }
         if let Some(pr) = &o.problem {
             let g = painter.layout(pr.clone(), FontId::proportional(13.0), TEXT2, 520.0);
-            let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 40.0), g.size() + egui::vec2(24.0, 16.0));
-            painter.rect(r, CornerRadius::same(R), egui::Color32::from_rgba_unmultiplied(40, 40, 40, 235), Stroke::new(1.0, LINE2), egui::StrokeKind::Inside);
+            let r = egui::Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.bottom() - 40.0),
+                g.size() + egui::vec2(24.0, 16.0),
+            );
+            painter.rect(
+                r,
+                CornerRadius::same(R),
+                egui::Color32::from_rgba_unmultiplied(40, 40, 40, 235),
+                Stroke::new(1.0, LINE2),
+                egui::StrokeKind::Inside,
+            );
             painter.galley(r.min + egui::vec2(12.0, 8.0), g, TEXT2);
         }
     }
@@ -486,60 +883,94 @@ impl Develop {
         };
         let enabled = o.problem.is_none();
         let as_shot = o.as_shot;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for sec in SECTIONS {
-                let edited = self.open.as_ref().is_some_and(|o| section_edited(&o.s, sec.id, o.as_shot));
-                let open = self.sections.contains(sec.id);
-                let (toggle, reset) = panels::header(ui, sec.title, open, edited && enabled);
-                if toggle {
-                    if open {
-                        self.sections.remove(sec.id);
-                    } else {
-                        self.sections.insert(sec.id);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for sec in SECTIONS {
+                    let edited = self
+                        .open
+                        .as_ref()
+                        .is_some_and(|o| section_edited(&o.s, sec.id, o.as_shot));
+                    let open = self.sections.contains(sec.id);
+                    let (toggle, reset) = panels::header(ui, sec.title, open, edited && enabled);
+                    if toggle {
+                        if open {
+                            self.sections.remove(sec.id);
+                        } else {
+                            self.sections.insert(sec.id);
+                        }
                     }
+                    if reset {
+                        self.change(|s| reset_section(s, sec.id, as_shot), true);
+                    }
+                    if !open {
+                        continue;
+                    }
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: 16,
+                            right: 16,
+                            top: 8,
+                            bottom: 12,
+                        })
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(enabled, |ui| {
+                                match sec.id {
+                                    "basic" => self.basic_top(ui),
+                                    "curve" => self.curve_editor(ui),
+                                    "color" => self.mixer(ui),
+                                    "lens" => self.lens_top(ui),
+                                    "effects" => self.effects_top(ui),
+                                    "detail" => self.denoise_ui(ui),
+                                    _ => {}
+                                }
+                                for g in sec.groups {
+                                    let tm = self
+                                        .open
+                                        .as_ref()
+                                        .map(|o| o.s.tone_map.clone())
+                                        .unwrap_or_default();
+                                    if g.tm.is_some_and(|t| t != tm) {
+                                        continue;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.label(egui::RichText::new(g.title).size(12.0).color(MUTED));
+                                    for sl in g.sliders {
+                                        self.slider_row(
+                                            ui,
+                                            sl.key,
+                                            sl.label,
+                                            sl.step,
+                                            sl.decimals,
+                                            enabled,
+                                        );
+                                    }
+                                }
+                            });
+                        });
                 }
-                if reset {
-                    self.change(|s| reset_section(s, sec.id, as_shot), true);
-                }
-                if !open {
-                    continue;
-                }
-                egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 12 }).show(ui, |ui| {
-                    ui.add_enabled_ui(enabled, |ui| {
-                        match sec.id {
-                            "basic" => self.basic_top(ui),
-                            "curve" => self.curve_editor(ui),
-                            "color" => self.mixer(ui),
-                            "lens" => self.lens_top(ui),
-                            "effects" => self.effects_top(ui),
-                            _ => {}
-                        }
-                        for g in sec.groups {
-                            let tm = self.open.as_ref().map(|o| o.s.tone_map.clone()).unwrap_or_default();
-                            if g.tm.is_some_and(|t| t != tm) {
-                                continue;
-                            }
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(g.title).size(12.0).color(MUTED));
-                            for sl in g.sliders {
-                                self.slider_row(ui, sl.key, sl.label, sl.step, sl.decimals, enabled);
-                            }
-                        }
+                ui.add_space(16.0);
+                if !self.graphics.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        ui.label(widgets::faint(format!("Drawn on {}", self.graphics)));
                     });
-                });
-            }
-            ui.add_space(16.0);
-            if !self.graphics.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    ui.label(widgets::faint(format!("Drawn on {}", self.graphics)));
-                });
-            }
-        });
+                }
+            });
     }
 
-    fn slider_row(&mut self, ui: &mut Ui, key: &str, label: &str, step: f64, decimals: usize, enabled: bool) {
-        let Some(def) = panels::slider_def(key) else { return };
+    fn slider_row(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        label: &str,
+        step: f64,
+        decimals: usize,
+        enabled: bool,
+    ) {
+        let Some(def) = panels::slider_def(key) else {
+            return;
+        };
         let Some(o) = &self.open else { return };
         let v = o.s.g(key);
         let d = match key {
@@ -547,7 +978,19 @@ impl Develop {
             "tint" => o.as_shot.tint,
             _ => def.def.unwrap_or(0.0),
         };
-        if let Some(Change { value, done }) = panels::slider(ui, key, label, v, def.min, def.max, d, step, decimals, key == "temp", enabled) {
+        if let Some(Change { value, done }) = panels::slider(
+            ui,
+            key,
+            label,
+            v,
+            def.min,
+            def.max,
+            d,
+            step,
+            decimals,
+            key == "temp",
+            enabled,
+        ) {
             let k = key.to_string();
             let wb = key == "temp" || key == "tint";
             self.change(
@@ -564,36 +1007,63 @@ impl Develop {
 
     fn basic_top(&mut self, ui: &mut Ui) {
         let Some(o) = &self.open else { return };
-        let (mut profile, mut bw, mut wb, mut tm) = (o.s.profile.clone(), o.s.bw, o.s.wb.clone(), o.s.tone_map.clone());
+        let (mut profile, mut bw, mut wb, mut tm) = (
+            o.s.profile.clone(),
+            o.s.bw,
+            o.s.wb.clone(),
+            o.s.tone_map.clone(),
+        );
         let as_shot = o.as_shot;
-        egui::Grid::new("dev-basic").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label(widgets::dim("Treatment"));
-            ui.horizontal(|ui| {
-                widgets::segmented(ui, &mut bw, &[(false, "Color"), (true, "Black & White")]);
+        egui::Grid::new("dev-basic")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(widgets::dim("Treatment"));
+                ui.horizontal(|ui| {
+                    widgets::segmented(ui, &mut bw, &[(false, "Color"), (true, "Black & White")]);
+                });
+                ui.end_row();
+                ui.label(widgets::dim("Profile"));
+                egui::ComboBox::from_id_salt("dev-profile")
+                    .width(180.0)
+                    .selected_text(
+                        PROFILES
+                            .iter()
+                            .find(|(k, _)| *k == profile)
+                            .map_or("Adobe Color", |p| p.1),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (k, l) in PROFILES {
+                            ui.selectable_value(&mut profile, k.to_string(), l);
+                        }
+                    });
+                ui.end_row();
+                ui.label(widgets::dim("WB"));
+                egui::ComboBox::from_id_salt("dev-wb")
+                    .width(180.0)
+                    .selected_text(wb.clone())
+                    .show_ui(ui, |ui| {
+                        for (k, _, _) in WB_PRESETS.iter().filter(|(k, _, _)| *k != "Auto") {
+                            ui.selectable_value(&mut wb, k.to_string(), *k);
+                        }
+                    });
+                ui.end_row();
+                ui.label(widgets::dim("Tone mapper"));
+                egui::ComboBox::from_id_salt("dev-tm")
+                    .width(180.0)
+                    .selected_text(
+                        TONE_MAPPERS
+                            .iter()
+                            .find(|(k, _)| *k == tm)
+                            .map_or("None", |p| p.1),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (k, l) in TONE_MAPPERS {
+                            ui.selectable_value(&mut tm, k.to_string(), l);
+                        }
+                    });
+                ui.end_row();
             });
-            ui.end_row();
-            ui.label(widgets::dim("Profile"));
-            egui::ComboBox::from_id_salt("dev-profile").width(180.0).selected_text(PROFILES.iter().find(|(k, _)| *k == profile).map_or("Adobe Color", |p| p.1)).show_ui(ui, |ui| {
-                for (k, l) in PROFILES {
-                    ui.selectable_value(&mut profile, k.to_string(), l);
-                }
-            });
-            ui.end_row();
-            ui.label(widgets::dim("WB"));
-            egui::ComboBox::from_id_salt("dev-wb").width(180.0).selected_text(wb.clone()).show_ui(ui, |ui| {
-                for (k, _, _) in WB_PRESETS.iter().filter(|(k, _, _)| *k != "Auto") {
-                    ui.selectable_value(&mut wb, k.to_string(), *k);
-                }
-            });
-            ui.end_row();
-            ui.label(widgets::dim("Tone mapper"));
-            egui::ComboBox::from_id_salt("dev-tm").width(180.0).selected_text(TONE_MAPPERS.iter().find(|(k, _)| *k == tm).map_or("None", |p| p.1)).show_ui(ui, |ui| {
-                for (k, l) in TONE_MAPPERS {
-                    ui.selectable_value(&mut tm, k.to_string(), l);
-                }
-            });
-            ui.end_row();
-        });
         let o = self.open.as_ref().unwrap();
         if profile != o.s.profile || bw != o.s.bw || tm != o.s.tone_map {
             self.change(
@@ -653,22 +1123,41 @@ impl Develop {
     fn effects_top(&mut self, ui: &mut Ui) {
         let Some(o) = &self.open else { return };
         let (mut vs, mut gs) = (o.s.or("vignetteStyle", 1.0), o.s.or("glowStyle", 2.0));
-        egui::Grid::new("dev-fx").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label(widgets::dim("Vignette style"));
-            egui::ComboBox::from_id_salt("dev-vs").width(170.0).selected_text(VIGNETTE_STYLES.iter().find(|(k, _)| *k == vs).map_or("", |p| p.1)).show_ui(ui, |ui| {
-                for (k, l) in VIGNETTE_STYLES {
-                    ui.selectable_value(&mut vs, k, l);
-                }
+        egui::Grid::new("dev-fx")
+            .num_columns(2)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                ui.label(widgets::dim("Vignette style"));
+                egui::ComboBox::from_id_salt("dev-vs")
+                    .width(170.0)
+                    .selected_text(
+                        VIGNETTE_STYLES
+                            .iter()
+                            .find(|(k, _)| *k == vs)
+                            .map_or("", |p| p.1),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (k, l) in VIGNETTE_STYLES {
+                            ui.selectable_value(&mut vs, k, l);
+                        }
+                    });
+                ui.end_row();
+                ui.label(widgets::dim("Glow style"));
+                egui::ComboBox::from_id_salt("dev-gs")
+                    .width(170.0)
+                    .selected_text(
+                        GLOW_STYLES
+                            .iter()
+                            .find(|(k, _)| *k == gs)
+                            .map_or("", |p| p.1),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (k, l) in GLOW_STYLES {
+                            ui.selectable_value(&mut gs, k, l);
+                        }
+                    });
+                ui.end_row();
             });
-            ui.end_row();
-            ui.label(widgets::dim("Glow style"));
-            egui::ComboBox::from_id_salt("dev-gs").width(170.0).selected_text(GLOW_STYLES.iter().find(|(k, _)| *k == gs).map_or("", |p| p.1)).show_ui(ui, |ui| {
-                for (k, l) in GLOW_STYLES {
-                    ui.selectable_value(&mut gs, k, l);
-                }
-            });
-            ui.end_row();
-        });
         if vs != o.s.or("vignetteStyle", 1.0) || gs != o.s.or("glowStyle", 2.0) {
             self.change(
                 |s| {
@@ -684,19 +1173,31 @@ impl Develop {
         let bw = self.open.as_ref().is_some_and(|o| o.s.bw);
         if bw {
             self.mixer = 3;
-            ui.label(egui::RichText::new("Black & white mix").size(12.0).color(MUTED));
+            ui.label(
+                egui::RichText::new("Black & white mix")
+                    .size(12.0)
+                    .color(MUTED),
+            );
         } else {
             if self.mixer == 3 {
                 self.mixer = 0;
             }
-            widgets::segmented(ui, &mut self.mixer, &[(0, "Hue"), (1, "Saturation"), (2, "Luminance")]);
+            widgets::segmented(
+                ui,
+                &mut self.mixer,
+                &[(0, "Hue"), (1, "Saturation"), (2, "Luminance")],
+            );
         }
         ui.add_space(4.0);
         let kind = ["hue", "sat", "lum", "gray"][self.mixer];
         for (i, c) in COLORS.iter().enumerate() {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 36.0), Sense::hover());
-                ui.painter().circle_filled(egui::pos2(r.center().x, r.top() + 9.0), 4.0, MIX_COLORS[i]);
+                ui.painter().circle_filled(
+                    egui::pos2(r.center().x, r.top() + 9.0),
+                    4.0,
+                    MIX_COLORS[i],
+                );
                 ui.vertical(|ui| self.slider_row(ui, &format!("{kind}{i}"), c, 1.0, 0, true));
             });
         }
@@ -704,7 +1205,11 @@ impl Develop {
 
     /// The point curve: click to add a point, drag it, drag it off the graph (or double-click) to take it away.
     fn curve_editor(&mut self, ui: &mut Ui) {
-        widgets::segmented(ui, &mut self.curve_ch, &[(0, "RGB"), (1, "Red"), (2, "Green"), (3, "Blue")]);
+        widgets::segmented(
+            ui,
+            &mut self.curve_ch,
+            &[(0, "RGB"), (1, "Red"), (2, "Green"), (3, "Blue")],
+        );
         ui.add_space(8.0);
         let Some(o) = &self.open else { return };
         let pts = o.s.curves[self.curve_ch].clone();
@@ -714,17 +1219,41 @@ impl Develop {
         p.rect_filled(rect, CornerRadius::same(R), WELL);
         for i in 1..4 {
             let t = i as f32 / 4.0;
-            p.vline(rect.left() + t * rect.width(), rect.y_range(), Stroke::new(1.0, LINE));
-            p.hline(rect.x_range(), rect.top() + t * rect.height(), Stroke::new(1.0, LINE));
+            p.vline(
+                rect.left() + t * rect.width(),
+                rect.y_range(),
+                Stroke::new(1.0, LINE),
+            );
+            p.hline(
+                rect.x_range(),
+                rect.top() + t * rect.height(),
+                Stroke::new(1.0, LINE),
+            );
         }
-        let to = |x: f64, y: f64| egui::pos2(rect.left() + (x / 255.0) as f32 * rect.width(), rect.bottom() - (y / 255.0) as f32 * rect.height());
-        let from = |q: egui::Pos2| (((q.x - rect.left()) / rect.width() * 255.0).clamp(0.0, 255.0) as f64, ((rect.bottom() - q.y) / rect.height() * 255.0).clamp(0.0, 255.0) as f64);
+        let to = |x: f64, y: f64| {
+            egui::pos2(
+                rect.left() + (x / 255.0) as f32 * rect.width(),
+                rect.bottom() - (y / 255.0) as f32 * rect.height(),
+            )
+        };
+        let from = |q: egui::Pos2| {
+            (
+                ((q.x - rect.left()) / rect.width() * 255.0).clamp(0.0, 255.0) as f64,
+                ((rect.bottom() - q.y) / rect.height() * 255.0).clamp(0.0, 255.0) as f64,
+            )
+        };
         let color = [TEXT, egui::Color32::from_rgb(0xe5, 0x60, 0x6e), OK, INFO][self.curve_ch];
-        let spline = flightroom_engine::luts::point_curve(&pts.iter().map(|[x, y]| [x / 255.0, y / 255.0]).collect::<Vec<_>>());
-        let line: Vec<egui::Pos2> = (0..=64).map(|i| {
-            let x = i as f64 / 64.0;
-            to(x * 255.0, spline.eval(x).clamp(0.0, 1.0) * 255.0)
-        }).collect();
+        let spline = flightroom_engine::luts::point_curve(
+            &pts.iter()
+                .map(|[x, y]| [x / 255.0, y / 255.0])
+                .collect::<Vec<_>>(),
+        );
+        let line: Vec<egui::Pos2> = (0..=64)
+            .map(|i| {
+                let x = i as f64 / 64.0;
+                to(x * 255.0, spline.eval(x).clamp(0.0, 1.0) * 255.0)
+            })
+            .collect();
         p.add(egui::Shape::line(line, Stroke::new(1.5, color)));
         for [x, y] in &pts {
             p.circle(to(*x, *y), 4.5, BG2, Stroke::new(1.5, color));
@@ -759,7 +1288,11 @@ impl Develop {
                 if i < v.len() {
                     // Kept between its neighbours; the end points keep their x.
                     let lo = if i == 0 { 0.0 } else { v[i - 1][0] + 1.0 };
-                    let hi = if i + 1 == v.len() { 255.0 } else { v[i + 1][0] - 1.0 };
+                    let hi = if i + 1 == v.len() {
+                        255.0
+                    } else {
+                        v[i + 1][0] - 1.0
+                    };
                     if i == 0 || i + 1 == v.len() {
                         x = v[i][0];
                     }
@@ -774,7 +1307,10 @@ impl Develop {
         }
         if let Some((v, done)) = new_pts {
             let ch = self.curve_ch;
-            self.change(move |s| s.curves[ch] = flightroom_engine::params::clean_curve(&v), done);
+            self.change(
+                move |s| s.curves[ch] = flightroom_engine::params::clean_curve(&v),
+                done,
+            );
         }
         ui.add_space(4.0);
         if pts != LINEAR_CURVE.to_vec() && ui.small_button("Straighten this curve").clicked() {
@@ -784,12 +1320,24 @@ impl Develop {
     }
 
     fn histogram_ui(&self, ui: &mut Ui) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 120.0), Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 120.0), Sense::hover());
         let r = rect.shrink2(egui::vec2(16.0, 12.0));
         let p = ui.painter();
         p.rect_filled(r, CornerRadius::same(R), WELL);
-        let max = self.hist.iter().flat_map(|c| c[2..254].iter()).copied().max().unwrap_or(1).max(1) as f32;
-        let cols = [egui::Color32::from_rgba_unmultiplied(230, 80, 80, 110), egui::Color32::from_rgba_unmultiplied(80, 200, 110, 110), egui::Color32::from_rgba_unmultiplied(90, 130, 235, 110)];
+        let max = self
+            .hist
+            .iter()
+            .flat_map(|c| c[2..254].iter())
+            .copied()
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        let cols = [
+            egui::Color32::from_rgba_unmultiplied(230, 80, 80, 110),
+            egui::Color32::from_rgba_unmultiplied(80, 200, 110, 110),
+            egui::Color32::from_rgba_unmultiplied(90, 130, 235, 110),
+        ];
         for (c, col) in self.hist.iter().zip(cols) {
             let mut mesh = egui::Mesh::default();
             for i in 0..256 {
@@ -805,7 +1353,8 @@ impl Develop {
             }
             p.add(mesh);
         }
-        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, LINE));
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, LINE));
     }
 
     fn filmstrip(&mut self, ui: &mut Ui, sh: &mut Shared) {
@@ -816,7 +1365,8 @@ impl Develop {
         let mut area = egui::ScrollArea::horizontal().auto_shrink([false, false]);
         if std::mem::take(&mut self.scroll_strip) {
             let w = ui.available_width();
-            area = area.horizontal_scroll_offset((cur as f32 * CELL - w / 2.0 + CELL / 2.0).max(0.0));
+            area =
+                area.horizontal_scroll_offset((cur as f32 * CELL - w / 2.0 + CELL / 2.0).max(0.0));
         }
         area.show_viewport(ui, |ui, vp| {
             ui.set_min_size(egui::vec2(n as f32 * CELL, STRIP));
@@ -825,7 +1375,10 @@ impl Develop {
             let origin = ui.min_rect().min;
             for k in first..last {
                 let p = &self.list[k];
-                let r = egui::Rect::from_min_size(origin + egui::vec2(k as f32 * CELL + 4.0, 8.0), egui::vec2(88.0, 88.0));
+                let r = egui::Rect::from_min_size(
+                    origin + egui::vec2(k as f32 * CELL + 4.0, 8.0),
+                    egui::vec2(88.0, 88.0),
+                );
                 let resp = ui.interact(r, ui.scope_id().with(("dev-cell", k)), Sense::click());
                 let painter = ui.painter();
                 painter.rect_filled(r, CornerRadius::same(R), WELL);
@@ -833,10 +1386,19 @@ impl Develop {
                     let a = t.size[0] as f32 / t.size[1] as f32;
                     let inner = r.shrink(2.0);
                     let sc = (inner.width() / a).min(inner.height());
-                    t.paint(&painter.with_clip_rect(inner.intersect(painter.clip_rect())), egui::Rect::from_center_size(inner.center(), egui::vec2(sc * a, sc)));
+                    t.paint(
+                        &painter.with_clip_rect(inner.intersect(painter.clip_rect())),
+                        egui::Rect::from_center_size(inner.center(), egui::vec2(sc * a, sc)),
+                    );
                 }
                 if p.developed {
-                    theme::icon("develop", 12.0, TEXT2).paint_at(ui, egui::Rect::from_min_size(r.right_top() + egui::vec2(-18.0, 4.0), egui::vec2(12.0, 12.0)));
+                    theme::icon("develop", 12.0, TEXT2).paint_at(
+                        ui,
+                        egui::Rect::from_min_size(
+                            r.right_top() + egui::vec2(-18.0, 4.0),
+                            egui::vec2(12.0, 12.0),
+                        ),
+                    );
                 }
                 let border = if k == cur {
                     ACCENT
@@ -845,7 +1407,12 @@ impl Develop {
                 } else {
                     widgets::NONE
                 };
-                ui.painter().rect_stroke(r, CornerRadius::same(R), Stroke::new(2.0, border), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(R),
+                    Stroke::new(2.0, border),
+                    egui::StrokeKind::Inside,
+                );
                 if resp.clicked() {
                     clicked = Some(k);
                 }
@@ -853,6 +1420,84 @@ impl Develop {
         });
         if let Some(k) = clicked {
             self.go(sh, &ctx, k as isize);
+        }
+    }
+}
+
+impl Develop {
+    fn start_denoise(&mut self, ctx: &egui::Context) {
+        let Some(o) = &self.open else { return };
+        if !self.mk.ai.ready("denoise") {
+            let size = self
+                .mk
+                .status()
+                .and_then(|s| s.sizes.get("denoise").copied())
+                .unwrap_or(0);
+            self.mk.download = Some(masking::Download::new("denoise", size));
+            self.mk.refresh_status();
+            return;
+        }
+        let id = o.id.clone();
+        self.dn_run = Some((0, 0, Instant::now()));
+        self.engine(ctx).send(Job::Denoise { id });
+    }
+
+    /// AI Denoise (Detail): run it once, then choose how much of it shows.
+    fn denoise_ui(&mut self, ui: &mut Ui) {
+        let Some(o) = &self.open else { return };
+        let (raw, denoised, amount) = (o.raw_file, o.denoised, o.s.g("aiDenoise"));
+        ui.label(egui::RichText::new("AI Denoise").size(12.0).color(MUTED));
+        if !raw {
+            ui.label(widgets::faint("AI Denoise works on camera RAW files."));
+            return;
+        }
+        if let Some((done, total, at)) = self.dn_run {
+            let r = ui.allocate_space(egui::vec2(ui.available_width(), 8.0)).1;
+            ui.painter().rect_filled(r, CornerRadius::same(4), WELL);
+            let f = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(r.min, egui::vec2(r.width() * f, r.height())),
+                CornerRadius::same(4),
+                ACCENT,
+            );
+            masking::ai_ring(ui, r.expand(3.0), true);
+            ui.horizontal(|ui| {
+                let left = if done > 0 {
+                    let per = at.elapsed().as_secs_f64() / done as f64;
+                    format!(", about {:.0} s left", per * (total - done) as f64)
+                } else {
+                    String::new()
+                };
+                ui.label(widgets::faint(format!("{:.0}%{left}", f * 100.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Cancel").clicked() {
+                        if let Some(e) = &self.engine {
+                            e.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            });
+            return;
+        }
+        if denoised {
+            self.slider_row(ui, "aiDenoise", "Amount", 1.0, 0, true);
+            return;
+        }
+        if amount > 0.0 {
+            ui.label(widgets::faint(format!("This photo was denoised before, but the result was cleared to free up space. Run Denoise again to bring it back (your Amount stays at {amount:.0}).")));
+        } else {
+            ui.label(widgets::faint("Removes noise with AI on this computer. It takes a while (minutes without a graphics card), then a slider sets how much shows."));
+        }
+        ui.add_space(4.0);
+        let r = ui.button("Denoise");
+        masking::ai_ring(ui, r.rect.expand(2.0), false);
+        if r.clicked() {
+            let ctx = ui.ctx().clone();
+            self.start_denoise(&ctx);
         }
     }
 }
@@ -870,7 +1515,15 @@ fn fit_rect(area: egui::Rect, aspect: f32) -> egui::Rect {
 
 /// The settings each section owns (3.x SECTION_KEYS), for its reset and its "changed" mark.
 fn section_keys(id: &str) -> Vec<String> {
-    let mut v: Vec<String> = SECTIONS.iter().filter(|s| s.id == id).flat_map(|s| s.groups.iter().flat_map(|g| g.sliders.iter().map(|x| x.key.to_string()))).collect();
+    let mut v: Vec<String> = SECTIONS
+        .iter()
+        .filter(|s| s.id == id)
+        .flat_map(|s| {
+            s.groups
+                .iter()
+                .flat_map(|g| g.sliders.iter().map(|x| x.key.to_string()))
+        })
+        .collect();
     match id {
         "basic" => v.extend(["temp", "tint", "lookAmount"].map(String::from)),
         "color" => {
@@ -879,6 +1532,7 @@ fn section_keys(id: &str) -> Vec<String> {
             }
         }
         "effects" => v.extend(["vignetteStyle", "glowStyle"].map(String::from)),
+        "detail" => v.push("aiDenoise".into()),
         _ => {}
     }
     v
@@ -886,7 +1540,10 @@ fn section_keys(id: &str) -> Vec<String> {
 
 fn section_edited(s: &Settings, id: &str, as_shot: TempTint) -> bool {
     let d = Settings::defaults(as_shot, &s.profile);
-    let numbers = section_keys(id).iter().filter(|k| *k != "temp" && *k != "tint").any(|k| (s.g(k) - d.g(k)).abs() > 1e-9);
+    let numbers = section_keys(id)
+        .iter()
+        .filter(|k| *k != "temp" && *k != "tint")
+        .any(|k| (s.g(k) - d.g(k)).abs() > 1e-9);
     numbers
         || match id {
             "basic" => s.profile != "adobe" || s.bw || s.tone_map != "none" || s.wb != "As Shot",

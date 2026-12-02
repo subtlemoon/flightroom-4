@@ -1583,11 +1583,14 @@ dependencies = [
 name = "flightroom-app"
 version = "4.0.0-preview.2"
 dependencies = [
+ "base64 0.22.1",
  "dirs",
  "eframe",
  "egui",
  "egui_extras",
  "egui_kittest",
+ "flate2",
+ "flightroom-ai",
  "flightroom-core",
  "flightroom-engine",
  "rayon",

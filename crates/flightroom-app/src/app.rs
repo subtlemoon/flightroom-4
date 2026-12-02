@@ -65,6 +65,8 @@ pub struct App {
     library: Library,
     cull: Cull,
     develop: Develop,
+    /// Settings' AI card, filled on a worker thread (checking the models can reach the network).
+    ai_status: Arc<std::sync::Mutex<Option<flightroom_ai::Status>>>,
 }
 
 impl App {
@@ -81,8 +83,14 @@ impl App {
             .spawn(move || {
                 for w in jobs {
                     let err = match &w {
-                        Write::Rate(p, n) => p2.rate(p, *n).err().map(|e| format!("Couldn't save the stars of {}: {e}", p.label())),
-                        Write::Develop(path, x) => p2.edit_sidecar(path, |old| flightroom_engine::save::apply(old, x)).err().map(|e| format!("Couldn't save the edit: {e}")),
+                        Write::Rate(p, n) => p2
+                            .rate(p, *n)
+                            .err()
+                            .map(|e| format!("Couldn't save the stars of {}: {e}", p.label())),
+                        Write::Develop(path, x) => p2
+                            .edit_sidecar(path, |old| flightroom_engine::save::apply(old, x))
+                            .err()
+                            .map(|e| format!("Couldn't save the edit: {e}")),
                     };
                     if let Some(e) = err {
                         let _ = fail_tx.send(e);
@@ -96,45 +104,92 @@ impl App {
             "cull" | "develop" => Tab::Cull,
             _ => Tab::Library,
         };
-        let mut sh = Shared { images: Images::new(photos.clone()), photos, cfg, toast: None, writes, failed, rated: Vec::new(), pending: None };
+        let mut sh = Shared {
+            images: Images::new(photos.clone()),
+            photos,
+            cfg,
+            toast: None,
+            writes,
+            failed,
+            rated: Vec::new(),
+            pending: None,
+        };
         let library = Library::new(&mut sh);
         let mut cull = Cull::new();
         // FR4_OPEN=<folder> opens it in Culling at the start (for testing).
         if let Ok(f) = std::env::var("FR4_OPEN") {
             cull.open(&mut sh, &f, None);
         }
-        App { sh, tab: if std::env::var("FR4_OPEN").is_ok() { Tab::Cull } else { tab }, library, cull, develop: Develop::new() }
+        App {
+            sh,
+            tab: if std::env::var("FR4_OPEN").is_ok() {
+                Tab::Cull
+            } else {
+                tab
+            },
+            library,
+            cull,
+            develop: Develop::new(),
+            ai_status: Default::default(),
+        }
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        egui::Panel::left("nav").exact_size(200.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(12, 16))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Flightroom").font(crate::theme::semibold(16.0)).color(TEXT));
-                ui.label(widgets::faint("4.0"));
+        egui::Panel::left("nav")
+            .exact_size(200.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG2)
+                    .inner_margin(egui::Margin::symmetric(12, 16)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Flightroom")
+                            .font(crate::theme::semibold(16.0))
+                            .color(TEXT),
+                    );
+                    ui.label(widgets::faint("4.0"));
+                });
+                widgets::section_label(ui, "Photos");
+                let go = |ui: &mut Ui, icon: &str, label: &str, t: Tab, this: &mut Self| {
+                    let on =
+                        t != Tab::Develop || this.develop.has_photo() || this.cull.has_photos();
+                    let r = widgets::nav_item(ui, icon, label, this.tab == t, on, None);
+                    if !on {
+                        r.on_hover_text(
+                            "Open a folder in Culling or pick a photo in the Library first (D)",
+                        );
+                    } else if r.clicked() {
+                        this.switch(t);
+                    }
+                };
+                go(ui, "library", "Library", Tab::Library, self);
+                go(ui, "photo", "Culling", Tab::Cull, self);
+                go(ui, "develop", "Develop", Tab::Develop, self);
+                widgets::nav_item(ui, "heal", "Retouch", false, false, Some("soon"))
+                    .on_hover_text("Retouch comes in a later 4.0 preview.");
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.label(widgets::faint(format!(
+                        "Preview {}",
+                        env!("CARGO_PKG_VERSION")
+                    )));
+                    ui.add_space(4.0);
+                    if widgets::nav_item(
+                        ui,
+                        "settings",
+                        "Settings",
+                        self.tab == Tab::Settings,
+                        true,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        self.switch(Tab::Settings);
+                    }
+                });
             });
-            widgets::section_label(ui, "Photos");
-            let go = |ui: &mut Ui, icon: &str, label: &str, t: Tab, this: &mut Self| {
-                let on = t != Tab::Develop || this.develop.has_photo() || this.cull.has_photos();
-                let r = widgets::nav_item(ui, icon, label, this.tab == t, on, None);
-                if !on {
-                    r.on_hover_text("Open a folder in Culling or pick a photo in the Library first (D)");
-                } else if r.clicked() {
-                    this.switch(t);
-                }
-            };
-            go(ui, "library", "Library", Tab::Library, self);
-            go(ui, "photo", "Culling", Tab::Cull, self);
-            go(ui, "develop", "Develop", Tab::Develop, self);
-            widgets::nav_item(ui, "heal", "Retouch", false, false, Some("soon")).on_hover_text("Retouch comes in a later 4.0 preview.");
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.label(widgets::faint(format!("Preview {}", env!("CARGO_PKG_VERSION"))));
-                ui.add_space(4.0);
-                if widgets::nav_item(ui, "settings", "Settings", self.tab == Tab::Settings, true, None).clicked() {
-                    self.switch(Tab::Settings);
-                }
-            });
-        });
     }
 
     fn switch(&mut self, t: Tab) {
@@ -153,14 +208,81 @@ impl App {
             Tab::Develop => "develop",
             _ => "library",
         };
+        if t == Tab::Settings {
+            self.refresh_ai();
+        }
         if t != Tab::Settings {
             self.sh.cfg.tab = name.into();
             self.sh.cfg.save();
         }
     }
 
+    fn refresh_ai(&self) {
+        let (ai, out) = (self.develop.ai(), self.ai_status.clone());
+        std::thread::spawn(move || *out.lock().unwrap() = Some(ai.status()));
+    }
+
+    fn ai_card(&mut self, ui: &mut Ui) {
+        let st = self.ai_status.lock().unwrap().clone();
+        let Some(st) = st else {
+            ui.label(widgets::dim("Checking the AI models..."));
+            return;
+        };
+        let names = [
+            ("subject", "Subject"),
+            ("landscape", "Sky and landscape"),
+            ("people", "People and skin"),
+            ("denoise", "Denoise"),
+            ("grade", "Grade by mood"),
+        ];
+        for (k, n) in names {
+            if let Some(&have) = st.features.get(k) {
+                let left = st.sizes.get(k).copied().unwrap_or(0) as f64 / 1e6;
+                let text = if have {
+                    format!("{n}: downloaded")
+                } else {
+                    format!("{n}: {left:.0} MB to download on first use")
+                };
+                ui.label(widgets::dim(text));
+            }
+        }
+        if let Some(e) = &st.error {
+            ui.label(widgets::faint(format!("Couldn't check for models: {e}")));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(widgets::dim("Run AI on"));
+            for (k, n) in [
+                ("auto", "Automatic"),
+                ("gpu", "Graphics card"),
+                ("cpu", "Processor"),
+            ] {
+                if ui.selectable_label(st.prefer == k, n).clicked() && st.prefer != k {
+                    match self.develop.ai().prefer(k) {
+                        Ok(()) => self.refresh_ai(),
+                        Err(e) => self.sh.say(format!("Couldn't change it: {e}")),
+                    }
+                }
+            }
+        });
+        if let Some(d) = &st.device {
+            ui.label(widgets::faint(format!("Masks run on the {d} now.")));
+        }
+        if !st.on_cpu.is_empty() {
+            ui.label(widgets::faint(
+                "Your graphics card turned down some models, so those run on the processor.",
+            ));
+        }
+        ui.add_space(4.0);
+        ui.label(widgets::faint(format!(
+            "Models folder (shared with Flightroom 3.x): {}",
+            config::models_dir().display()
+        )));
+    }
+
     fn settings(&mut self, ui: &mut Ui) {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(40, 32))).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
             ui.set_max_width(640.0);
             ui.label(egui::RichText::new("Settings").font(crate::theme::semibold(24.0)).color(TEXT));
             ui.add_space(20.0);
@@ -197,24 +319,36 @@ impl App {
                 ui.label(widgets::faint(format!("Pictures on the graphics card now: {:.0} MB", self.sh.images.gpu_bytes() as f64 / 1e6)));
             });
             ui.add_space(12.0);
+            card(ui, "AI", |ui| self.ai_card(ui));
+            ui.add_space(12.0);
             card(ui, "About this preview", |ui| {
-                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling and Develop (RAW files). Masks, looks, Retouch and Export come next."));
+                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling and Develop (RAW files) with masks and AI. Looks, Retouch and Export come next."));
                 ui.add_space(4.0);
                 ui.label(widgets::dim("It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars in your sidecars."));
                 ui.add_space(4.0);
                 ui.label(widgets::faint(format!("Its files: {}", config::data_dir().display())));
+            });
             });
         });
     }
 }
 
 fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)).corner_radius(egui::CornerRadius::same(R3)).inner_margin(20).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(egui::RichText::new(title).font(crate::theme::semibold(15.0)).color(TEXT));
-        ui.add_space(8.0);
-        body(ui);
-    });
+    egui::Frame::new()
+        .fill(BG2)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(egui::CornerRadius::same(R3))
+        .inner_margin(20)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(title)
+                    .font(crate::theme::semibold(15.0))
+                    .color(TEXT),
+            );
+            ui.add_space(8.0);
+            body(ui);
+        });
 }
 
 impl eframe::App for App {
@@ -262,8 +396,19 @@ impl eframe::App for App {
             } else {
                 let alpha = ((3.5 - t) / 0.3).clamp(0.0, 1.0);
                 let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("toast"));
-                let painter_ui = Ui::new(ctx.clone(), egui::Id::unique("toast-ui"), egui::UiBuilder::new().layer_id(layer).max_rect(ctx.content_rect()));
-                widgets::toast(&painter_ui, ctx.content_rect().shrink2(egui::vec2(0.0, 112.0)), text, alpha);
+                let painter_ui = Ui::new(
+                    ctx.clone(),
+                    egui::Id::unique("toast-ui"),
+                    egui::UiBuilder::new()
+                        .layer_id(layer)
+                        .max_rect(ctx.content_rect()),
+                );
+                widgets::toast(
+                    &painter_ui,
+                    ctx.content_rect().shrink2(egui::vec2(0.0, 112.0)),
+                    text,
+                    alpha,
+                );
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
@@ -274,7 +419,10 @@ impl eframe::App for App {
 pub fn pick_folder() -> Option<String> {
     #[cfg(windows)]
     {
-        rfd::FileDialog::new().set_title("Choose a folder of photos").pick_folder().map(|p| p.to_string_lossy().to_string())
+        rfd::FileDialog::new()
+            .set_title("Choose a folder of photos")
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
     }
     #[cfg(not(windows))]
     {
@@ -297,7 +445,10 @@ mod shots {
 
     fn save(h: &mut egui_kittest::Harness<'_, App>, name: &str) {
         let out = std::env::var("FR4_SHOTS").unwrap();
-        h.render().unwrap().save(format!("{out}/{name}.png")).unwrap();
+        h.render()
+            .unwrap()
+            .save(format!("{out}/{name}.png"))
+            .unwrap();
     }
 
     #[test]
@@ -306,9 +457,20 @@ mod shots {
         let shoot = std::env::var("FR4_SHOOT").unwrap();
         let photos = Photos::new(config::data_dir().join("thumbs"));
         let mut d = flightroom_core::catalog::Data::default();
-        flightroom_core::catalog::index(&photos, &mut d, &[shoot.clone()], Some(true), |_, _, _| {}).unwrap();
+        flightroom_core::catalog::index(
+            &photos,
+            &mut d,
+            &[shoot.clone()],
+            Some(true),
+            |_, _, _| {},
+        )
+        .unwrap();
         flightroom_core::catalog::write(&config::catalog_file(), &d).unwrap();
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440.0, 900.0))
+            .with_accessibility_check(false)
+            .wgpu()
+            .build_eframe(|cc| App::new(cc));
         settle(&mut h);
         save(&mut h, "library");
         h.key_press(egui::Key::ArrowRight);
@@ -317,7 +479,12 @@ mod shots {
         h.state_mut().tab = Tab::Cull;
         settle(&mut h);
         save(&mut h, "cull-home");
-        let first = std::fs::read_dir(&shoot).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+        let first = std::fs::read_dir(&shoot)
+            .unwrap()
+            .flatten()
+            .find(|e| e.path().is_dir())
+            .unwrap()
+            .path();
         {
             let app = h.state_mut();
             app.cull.open(&mut app.sh, &first.to_string_lossy(), None);
@@ -357,6 +524,14 @@ mod shots {
         }
         save(&mut h, "develop-zoom");
         h.key_press(egui::Key::Space);
+        h.state_mut()
+            .develop
+            .test_mask(std::env::var("FR4_AI").is_ok().then_some("subject"));
+        for _ in 0..8 {
+            settle(&mut h);
+        }
+        save(&mut h, "develop-masks");
+        h.state_mut().develop.test_mask(None);
         h.key_press(egui::Key::ArrowLeft);
         for _ in 0..3 {
             settle(&mut h);
