@@ -5,6 +5,7 @@ pub mod gpu;
 pub mod info;
 pub mod luts;
 pub mod masks;
+pub mod mood;
 pub mod params;
 pub mod parity;
 pub mod profile;

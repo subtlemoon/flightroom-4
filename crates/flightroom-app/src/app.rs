@@ -540,4 +540,86 @@ mod shots {
         settle(&mut h);
         save(&mut h, "settings");
     }
+
+    /// FR4_HOME=<empty dir> FR4_AI=<models> FR4_SHOOT=<folder with one subfolder of RAW files> FR4_SHOTS=<out dir>
+    /// cargo test --release -p flightroom-app denoise_shots -- --ignored
+    #[test]
+    #[ignore]
+    fn denoise_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        let first = std::fs::read_dir(&shoot).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+        {
+            let app = h.state_mut();
+            app.tab = Tab::Cull;
+            app.cull.open(&mut app.sh, &first.to_string_lossy(), None);
+        }
+        settle(&mut h);
+        h.key_press(egui::Key::D);
+        for _ in 0..6 {
+            settle(&mut h);
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().develop.test_denoise(&ctx);
+        let t = std::time::Instant::now();
+        let mut shot = false;
+        loop {
+            settle(&mut h);
+            let (running, done) = h.state().develop.test_denoise_state();
+            if !shot && t.elapsed().as_secs() > 20 {
+                save(&mut h, "denoise-running");
+                shot = true;
+            }
+            if !running {
+                assert!(done, "denoise stopped without a result");
+                break;
+            }
+            assert!(t.elapsed().as_secs() < 3600);
+        }
+        eprintln!("denoise took {:.0} s", t.elapsed().as_secs_f64());
+        for _ in 0..4 {
+            settle(&mut h);
+        }
+        save(&mut h, "denoise-done");
+    }
+
+    /// FR4_HOME=<empty dir> FR4_AI=<models> FR4_SHOOT=<folder with one subfolder of photos> FR4_SHOTS=<out dir> [FR4_MOOD=words]
+    /// cargo test --release -p flightroom-app grade_shots -- --ignored
+    #[test]
+    #[ignore]
+    fn grade_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        let first = std::fs::read_dir(&shoot).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+        {
+            let app = h.state_mut();
+            app.tab = Tab::Cull;
+            app.cull.open(&mut app.sh, &first.to_string_lossy(), None);
+        }
+        settle(&mut h);
+        h.key_press(egui::Key::D);
+        for _ in 0..6 {
+            settle(&mut h);
+        }
+        save(&mut h, "grade-before");
+        {
+            let app = h.state_mut();
+            app.develop.test_grade(&mut app.sh, &std::env::var("FR4_MOOD").unwrap_or_default());
+        }
+        let t = std::time::Instant::now();
+        let mut shot = false;
+        while h.state().develop.test_grading() {
+            settle(&mut h);
+            if !shot && t.elapsed().as_secs() > 4 {
+                save(&mut h, "grade-running");
+                shot = true;
+            }
+            assert!(t.elapsed().as_secs() < 1800);
+        }
+        eprintln!("grade took {:.0} s", t.elapsed().as_secs_f64());
+        for _ in 0..4 {
+            settle(&mut h);
+        }
+        save(&mut h, "grade-done");
+    }
 }

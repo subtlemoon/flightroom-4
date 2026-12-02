@@ -3,6 +3,7 @@
 //! right, and the edits saved to the sidecar as 3.x writes them.
 
 mod engine;
+mod grade;
 mod masking;
 pub mod panels;
 
@@ -129,6 +130,7 @@ pub struct Develop {
     dn_run: Option<(usize, usize, Instant)>,
     /// Its download just finished: start it.
     denoise_wanted: bool,
+    gr: grade::Grade,
 }
 
 impl Develop {
@@ -147,7 +149,7 @@ impl Develop {
             dirty: false,
             zoom: None,
             before: false,
-            sections: ["basic"].into(),
+            sections: ["basic", "mood"].into(),
             mixer: 0,
             curve_ch: 0,
             curve_drag: None,
@@ -162,10 +164,10 @@ impl Develop {
             ))),
             dn_run: None,
             denoise_wanted: false,
+            gr: grade::Grade::default(),
         }
     }
 
-    /// The AI (for Settings).
     /// Screenshot test: shows the masks panel and asks for one AI mask.
     #[cfg(test)]
     pub fn test_mask(&mut self, kind: Option<&str>) {
@@ -173,6 +175,18 @@ impl Develop {
         if let Some(k) = kind {
             self.run_ai(k, None);
         }
+    }
+
+    /// Screenshot test: runs AI Denoise at 50; then says when it is done.
+    #[cfg(test)]
+    pub fn test_denoise(&mut self, ctx: &egui::Context) {
+        self.change(|s| s.set("aiDenoise", 50.0), true);
+        self.start_denoise(ctx);
+    }
+
+    #[cfg(test)]
+    pub fn test_denoise_state(&self) -> (bool, bool) {
+        (self.dn_run.is_some(), self.open.as_ref().is_some_and(|o| o.denoised))
     }
 
     pub fn ai(&self) -> std::sync::Arc<flightroom_ai::Ai> {
@@ -213,6 +227,7 @@ impl Develop {
         self.shown = None;
         self.zoom = None;
         self.mk.photo_changed();
+        self.grade_photo_changed();
         self.sent = None;
         self.error = None;
         self.undo.clear();
@@ -271,7 +286,11 @@ impl Develop {
         let Some(e) = &self.engine else { return };
         let msgs: Vec<Done> = e.rx.try_iter().collect();
         for m in msgs {
+            if self.grade_done(sh, &m) {
+                continue;
+            }
             match m {
+                Done::Saw { .. } | Done::GradeStep { .. } | Done::Graded { .. } | Done::GradeFailed { .. } => {}
                 Done::Graphics(name) => self.graphics = name,
                 Done::Opened(o) => {
                     if self.loading.as_deref() != Some(o.id.as_str()) {
@@ -434,6 +453,8 @@ impl Develop {
             return;
         }
         self.take_ai(sh);
+        self.grade_finish();
+        self.grade_opts(sh);
         if std::mem::take(&mut self.denoise_wanted) {
             self.start_denoise(&ctx);
         }
@@ -886,6 +907,19 @@ impl Develop {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let open = self.sections.contains("mood");
+                if panels::header(ui, "AI grade", open, false).0 {
+                    if open {
+                        self.sections.remove("mood");
+                    } else {
+                        self.sections.insert("mood");
+                    }
+                }
+                if open {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin { left: 16, right: 16, top: 10, bottom: 12 })
+                        .show(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.grade_ui(ui)));
+                }
                 for sec in SECTIONS {
                     let edited = self
                         .open

@@ -10,6 +10,7 @@ use flightroom_engine::color::{self, TempTint};
 use flightroom_engine::export::{self, Regions};
 use flightroom_engine::gpu::Gpu;
 use flightroom_engine::info::Info;
+use flightroom_engine::mood::Recipe;
 use flightroom_engine::params::Settings;
 use flightroom_engine::render::{self, Geometry, MaskView, Renderer, Source};
 use std::path::PathBuf;
@@ -60,6 +61,14 @@ pub enum Job {
     },
     /// Works out AI Denoise for the photo.
     Denoise { id: String },
+    /// AI grade: the vision model's look at the photo with these settings.
+    Look { id: String, s: Box<Settings> },
+    /// AI grade: grades the photo from `base` to the recipe.
+    Grade {
+        id: String,
+        base: Box<Settings>,
+        r: Box<Recipe>,
+    },
     /// AI Denoise finished (from its own thread).
     Denoised {
         id: String,
@@ -129,6 +138,30 @@ pub enum Done {
     },
     DenoiseFailed {
         #[allow(dead_code)]
+        id: String,
+        err: String,
+    },
+    /// What the vision model saw.
+    Saw {
+        id: String,
+        text: Result<String, String>,
+    },
+    GradeStep {
+        id: String,
+        step: usize,
+        steps: usize,
+    },
+    /// The grade, with its last render (RGBA, top row first) for the subject's own grade.
+    Graded {
+        id: String,
+        settings: Box<Settings>,
+        last: Vec<u8>,
+        w: u32,
+        h: u32,
+        /// Colourfulness after the grade, as a multiple of before.
+        chroma: f64,
+    },
+    GradeFailed {
         id: String,
         err: String,
     },
@@ -319,7 +352,7 @@ fn run(
                     if let Some(src) = p.source(s.g("aiDenoise"), &dirs) {
                         ren.set_source(src);
                     }
-                    match flat(&mut ren, p, &s) {
+                    match flat(&mut ren, p, &s, None) {
                         Ok((w, h, rgba)) => {
                             let (ai, done, ctx) = (ai.clone(), done.clone(), ctx.clone());
                             let _ = std::thread::Builder::new().name("ai masks".into()).spawn(
@@ -346,6 +379,65 @@ fn run(
                             let _ = done.send(Done::AiFailed { id, task, err });
                         }
                     }
+                }
+                Job::Look { id, s } => {
+                    let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
+                        continue;
+                    };
+                    if let Some(src) = p.source(s.g("aiDenoise"), &dirs) {
+                        ren.set_source(src);
+                    }
+                    last_part = None;
+                    match flat(&mut ren, p, &s, Some(flightroom_ai::vision::VISION_EDGE as u32)) {
+                        Ok((w, h, rgba)) => {
+                            let (ai, done, ctx) = (ai.clone(), done.clone(), ctx.clone());
+                            let _ = std::thread::Builder::new().name("ai look".into()).spawn(move || {
+                                let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                                let text = ai.describe(w as usize, h as usize, &rgb);
+                                let _ = done.send(Done::Saw { id, text });
+                                ctx.request_repaint();
+                            });
+                        }
+                        Err(err) => {
+                            let _ = done.send(Done::Saw { id, text: Err(err) });
+                        }
+                    }
+                }
+                Job::Grade { id, base, r } => {
+                    let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
+                        continue;
+                    };
+                    if let Some(src) = p.source(base.g("aiDenoise"), &dirs) {
+                        ren.set_source(src);
+                    }
+                    last_part = None;
+                    let p = &*p;
+                    let mut size = (0, 0);
+                    let res = flightroom_engine::mood::solve_grade(
+                        &base,
+                        &r,
+                        |st| {
+                            let (w, h, px) = flat(&mut ren, p, st, Some(GRADE_EDGE))?;
+                            size = (w, h);
+                            Ok(px)
+                        },
+                        |step, steps| {
+                            let _ = done.send(Done::GradeStep { id: id.clone(), step, steps });
+                            ctx.request_repaint();
+                        },
+                    );
+                    let _ = done.send(match res {
+                        Ok(g) => Done::Graded {
+                            id,
+                            chroma: if g.before.c > 0.0 { g.after.c / g.before.c } else { 1.0 },
+                            settings: Box::new(g.settings),
+                            last: g.last,
+                            w: size.0,
+                            h: size.1,
+                        },
+                        Err(err) => Done::GradeFailed { id, err },
+                    });
+                    ctx.request_repaint();
                 }
                 Job::Denoise { id } => {
                     let Some(p) = photo.as_ref().filter(|p| p.id == id) else {
@@ -524,9 +616,14 @@ fn open_photo(
     Ok((p, opened))
 }
 
-/// The photo upright and uncropped, without Transform or masks, at mask size:
-/// what AI masks are worked out from (develop.jsx renderFlat). RGBA, top row first.
-fn flat(ren: &mut Renderer, p: &Photo, s: &Settings) -> Result<(u32, u32, Vec<u8>), String> {
+/// AI grade measures its tries at this size (long edge): big enough to
+/// measure, small enough to render a dozen times quickly.
+const GRADE_EDGE: u32 = 480;
+
+/// The photo upright and uncropped, without Transform or masks, at mask size
+/// or `edge` on the long side: what AI masks are worked out from and AI grade
+/// measures (develop.jsx renderFlat). RGBA, top row first.
+fn flat(ren: &mut Renderer, p: &Photo, s: &Settings, edge: Option<u32>) -> Result<(u32, u32, Vec<u8>), String> {
     let mut f = s.clone();
     f.crop = None;
     f.masks.clear();
@@ -539,7 +636,16 @@ fn flat(ren: &mut Renderer, p: &Photo, s: &Settings) -> Result<(u32, u32, Vec<u8
             .unwrap_or(0.0);
         f.set(k, d);
     }
-    let (w, h) = flightroom_engine::masks::raster_size(p.geo.ow, p.geo.oh);
+    let (w, h) = match edge {
+        None => flightroom_engine::masks::raster_size(p.geo.ow, p.geo.oh),
+        Some(e) => {
+            let k = e as f64 / p.geo.ow.max(p.geo.oh);
+            (
+                1f64.max(color::js_round(p.geo.ow * k)) as u32,
+                1f64.max(color::js_round(p.geo.oh * k)) as u32,
+            )
+        }
+    };
     ren.prepare(&p.info, &f)?;
     ren.set_hi(None);
     ren.mask_view = None;

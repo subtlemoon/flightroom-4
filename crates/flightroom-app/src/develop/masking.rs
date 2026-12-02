@@ -27,11 +27,12 @@ const AI_TYPES: [(&str, &str, &str, &str); 6] = [
     ("skin", "Skin", "people", "people"),
     ("landscape", "Landscape", "landscape", "landscape"),
 ];
-const FEATURE_LABEL: [(&str, &str); 4] = [
+const FEATURE_LABEL: [(&str, &str); 5] = [
     ("subject", "Subject and Background"),
     ("landscape", "Sky and Landscape"),
     ("people", "People"),
     ("denoise", "AI Denoise"),
+    ("grade", "AI grade (vision model)"),
 ];
 const PART_TYPES: [(&str, &str); 3] = [
     ("linear", "Linear gradient"),
@@ -212,7 +213,7 @@ impl Masking {
         }
     }
 
-    fn new_id(&mut self) -> String {
+    pub(super) fn new_id(&mut self) -> String {
         self.seq += 1;
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -226,6 +227,12 @@ impl Masking {
         std::thread::spawn(move || {
             let _ = tx.send(AiMsg::Status(ai.status()));
         });
+    }
+
+    /// The AI subject found for a photo, if it was worked out already.
+    pub fn subject_for(&self, id: &str) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+        let r = self.results.get(&(id.to_string(), "subject".to_string()))?;
+        r.iter().find(|x| x.0 == "subject").map(|x| (x.1, x.2, x.3.clone()))
     }
 
     pub fn status(&self) -> Option<&Status> {
@@ -305,7 +312,7 @@ fn part_label(p: &Value) -> String {
 }
 
 /// An AI selection as a mask part: the image deflated, as base64 (masks.js newAiPart).
-fn ai_part(id: String, kind: &str, w: u32, h: u32, data: &[u8], mode: &str) -> Value {
+pub(super) fn ai_part(id: String, kind: &str, w: u32, h: u32, data: &[u8], mode: &str) -> Value {
     let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
     let _ = z.write_all(data);
     let packed = z.finish().unwrap_or_default();
@@ -684,6 +691,8 @@ impl Develop {
                         self.mk.refresh_status();
                         if feature == "denoise" {
                             self.denoise_wanted = true;
+                        } else if feature == "grade" {
+                            self.gr.resume = true;
                         } else if let Some((kind, target)) = self.mk.want.clone() {
                             self.run_ai(&kind, target);
                         }

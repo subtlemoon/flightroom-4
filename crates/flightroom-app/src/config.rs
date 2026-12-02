@@ -75,6 +75,10 @@ pub struct Config {
     pub library: View,
     pub filmstrip: bool,
     pub sidebar: bool,
+    /// AI grade's options: Subtle 0.6, Normal 1, Strong 1.4; grade the subject; look at the photo first.
+    pub mood_strength: f64,
+    pub mood_subject: bool,
+    pub mood_look: bool,
 }
 
 impl Default for Config {
@@ -91,6 +95,9 @@ impl Default for Config {
             library: View::default(),
             filmstrip: true,
             sidebar: true,
+            mood_strength: 1.0,
+            mood_subject: true,
+            mood_look: true,
         }
     }
 }

@@ -11,6 +11,7 @@
 // that same size, their edges traced against the picture with a guided filter.
 
 pub mod cache;
+pub mod vision;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -293,6 +294,7 @@ impl Ai {
 }
 
 fn open(path: &Path, gpu: bool) -> Result<ort::session::Session, ort::Error> {
+    let vision = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("smolvlm"));
     let mut b = ort::session::Session::builder()?;
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     if gpu {
@@ -305,8 +307,95 @@ fn open(path: &Path, gpu: bool) -> Result<ort::session::Session, ort::Error> {
         // and one core is left so the window keeps up while a model runs.
         b = b.with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
         b = b.with_intra_threads(cores.saturating_sub(1).max(2))?;
+        // ONNX Runtime's full optimisation breaks the vision model's half-float
+        // layer norms on the processor (a cast it inserts loses its name).
+        if vision {
+            b = b.with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level1)?;
+        }
+    }
+    if vision {
+        // The decoder's shape hints call two different lengths "sequence_length",
+        // which the processor's memory planner trips on; they are only hints.
+        if let Ok(bytes) = std::fs::read(path) {
+            if let Some(clean) = drop_shape_hints(&bytes) {
+                return b.commit_from_memory(&clean);
+            }
+        }
     }
     b.commit_from_file(path)
+}
+
+/// An ONNX model (protobuf) without its graph's value_info (shape hints), or None if it can't be read.
+fn drop_shape_hints(model: &[u8]) -> Option<Vec<u8>> {
+    fn varint(b: &[u8], i: &mut usize) -> Option<u64> {
+        let mut v = 0u64;
+        for s in 0..10 {
+            let x = *b.get(*i)?;
+            *i += 1;
+            v |= ((x & 0x7f) as u64) << (7 * s);
+            if x < 0x80 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    fn put(out: &mut Vec<u8>, mut v: u64) {
+        while v >= 0x80 {
+            out.push((v as u8) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+    /// The message's fields, each as (field number, its whole bytes, the payload of a length-delimited one).
+    fn fields(b: &[u8]) -> Option<Vec<(u64, &[u8], Option<&[u8]>)>> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            let start = i;
+            let key = varint(b, &mut i)?;
+            let payload = match key & 7 {
+                0 => {
+                    varint(b, &mut i)?;
+                    None
+                }
+                1 => {
+                    i += 8;
+                    None
+                }
+                2 => {
+                    let n = varint(b, &mut i)? as usize;
+                    let p = b.get(i..i.checked_add(n)?)?;
+                    i += n;
+                    Some(p)
+                }
+                5 => {
+                    i += 4;
+                    None
+                }
+                _ => return None,
+            };
+            out.push((key >> 3, b.get(start..i)?, payload));
+        }
+        Some(out)
+    }
+    let mut out = Vec::with_capacity(model.len());
+    for (n, whole, payload) in fields(model)? {
+        match (n, payload) {
+            (7, Some(graph)) => {
+                let mut g = Vec::with_capacity(graph.len());
+                for (gn, gw, _) in fields(graph)? {
+                    if gn != 13 {
+                        g.extend_from_slice(gw);
+                    }
+                }
+                put(&mut out, (7 << 3) | 2);
+                put(&mut out, g.len() as u64);
+                out.extend_from_slice(&g);
+            }
+            _ => out.extend_from_slice(whole),
+        }
+    }
+    Some(out)
 }
 
 fn run(s: &Mutex<ort::session::Session>, shape: Vec<i64>, data: Vec<f32>) -> Result<(Vec<i64>, Vec<f32>), String> {
@@ -1374,6 +1463,38 @@ mod tests {
 
     /// FLIGHTROOM_AI_DIST=<built folder> cargo test installs -- --ignored --nocapture
     /// Downloads every feature from the folder (as from the release) into an empty one, then uses them.
+    /// FR4_AI=<models folder> cargo test --release -p flightroom-ai denoise_runs -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn denoise_runs() {
+        let ai = Ai::new(std::env::var("FR4_AI").unwrap().into());
+        let (w, h) = (400usize, 300usize);
+        // A grey ramp with noise in it: the result should keep the ramp and lose the noise.
+        let mut seed = 1u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let img: Vec<f32> = (0..w * h).flat_map(|k| {
+            let v = 0.1 + 0.3 * (k % w) as f32 / w as f32;
+            [v + 0.05 * noise(), v + 0.05 * noise(), v + 0.05 * noise()]
+        }).collect();
+        let t = std::time::Instant::now();
+        let out = denoise(&ai, (w, h), [2.0, 1.0, 1.5], |x0, y0, tw, th| {
+            let mut v = Vec::with_capacity(tw * th * 3);
+            for y in y0..y0 + th {
+                v.extend_from_slice(&img[(y * w + x0) * 3..(y * w + x0 + tw) * 3]);
+            }
+            v
+        }, &std::sync::atomic::AtomicBool::new(false), |_, _| {}).unwrap();
+        eprintln!("{w}x{h} in {:.2} s", t.elapsed().as_secs_f64());
+        let rough = |f: &dyn Fn(usize) -> f32| (1..w * h).filter(|k| k % w != 0).map(|k| (f(k) - f(k - 1)).abs()).sum::<f32>() / (w * h) as f32;
+        let before = rough(&|k| img[k * 3 + 1]);
+        let after = rough(&|k| half::f16::from_bits(out[k * 3 + 1]).to_f32());
+        eprintln!("pixel to pixel change: {before:.4} before, {after:.4} after");
+        assert!(after < before * 0.5);
+    }
+
     #[test]
     #[ignore]
     fn installs_from_a_release_folder() {
