@@ -50,8 +50,26 @@ Develop button) from Culling and the Library, on the photos shown there.
   change, through `flightroom_engine::save`, which writes exactly what 3.x's
   `toXmp` writes and leaves masks, Retouch layers and denoise untouched.
 
-Not in 4.0 Develop yet: masks, looks (.cube), presets, copy/paste settings,
-crop tool on the photo, AI, JPEG/HEIC/PSD files, export.
+Not in 4.0 Develop yet: looks (.cube), presets, copy/paste settings,
+crop tool on the photo, JPEG/HEIC/PSD files, export.
+
+## Stage 4: AI (preview, first half)
+
+- `crates/flightroom-ai`: 3.x's `ai.rs` without Tauri (model downloads from the
+  `ai-models-1` release, checked by hash; masks; AI Denoise; its result cache)
+  and `vision.rs`, SmolVLM on ONNX Runtime with the same prompt and greedy
+  decoding transformers.js used. Models live in 3.x's folder when it has one, so
+  they download once for both (`FR4_AI` overrides).
+- `flightroom-engine/src/masks.rs`: masks drawn as 3.x draws them (gated in the
+  parity test); `mood.rs`: 3.x's `mood.js` (AI grade solver) with its tests.
+- App: the mask panel (M), AI masks, AI Denoise in Detail, AI grade at the top of
+  the right panel, an AI card in Settings.
+- Headless checks with real models: `cargo test --release -p flightroom-ai
+  denoise_runs describes -- --ignored` (FR4_AI, FR4_PIC) and the app's
+  `shots`, `denoise_shots`, `grade_shots` tests.
+
+Still to come in stage 4: Culling subject sort and face focus (needs an ONNX
+detector in place of 3.x's MediaPipe one) and AI-done notifications.
 
 ## Proving it matches 3.x
 

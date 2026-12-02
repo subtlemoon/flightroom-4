@@ -1,6 +1,6 @@
 [package]
 name = "flightroom-app"
-version = "4.0.0-preview.2"
+version = "4.0.0-preview.3"
 edition = "2021"
 description = "Flightroom 4.0: the Library, Culling and Develop in a native window"
 
