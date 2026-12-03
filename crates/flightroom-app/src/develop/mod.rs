@@ -5,6 +5,7 @@
 mod engine;
 mod grade;
 mod masking;
+pub use masking::ai_ring;
 pub mod panels;
 
 use crate::app::Shared;
@@ -134,7 +135,7 @@ pub struct Develop {
 }
 
 impl Develop {
-    pub fn new() -> Self {
+    pub fn new(ai: std::sync::Arc<flightroom_ai::Ai>) -> Self {
         Develop {
             engine: None,
             graphics: String::new(),
@@ -159,9 +160,7 @@ impl Develop {
             save_at: None,
             hist: Box::new([[0; 256]; 3]),
             scroll_strip: true,
-            mk: masking::Masking::new(std::sync::Arc::new(flightroom_ai::Ai::new(
-                crate::config::models_dir(),
-            ))),
+            mk: masking::Masking::new(ai),
             dn_run: None,
             denoise_wanted: false,
             gr: grade::Grade::default(),
@@ -187,10 +186,6 @@ impl Develop {
     #[cfg(test)]
     pub fn test_denoise_state(&self) -> (bool, bool) {
         (self.dn_run.is_some(), self.open.as_ref().is_some_and(|o| o.denoised))
-    }
-
-    pub fn ai(&self) -> std::sync::Arc<flightroom_ai::Ai> {
-        self.mk.ai.clone()
     }
 
     pub fn has_photo(&self) -> bool {
@@ -387,6 +382,7 @@ impl Develop {
                     }
                     self.dirty = true;
                     sh.say("AI Denoise is done".into());
+                    sh.ai_done("AI Denoise is done", photo_name(&id));
                 }
                 Done::DenoiseFailed { err, .. } => {
                     self.dn_run = None;
@@ -1606,4 +1602,9 @@ fn reset_section(s: &mut Settings, id: &str, as_shot: TempTint) {
         }
         _ => {}
     }
+}
+
+/// "JWL_7345.NEF" from a photo id, for notifications.
+fn photo_name(id: &str) -> String {
+    std::path::Path::new(flightroom_core::library::photo_file(id)).file_name().map_or(String::new(), |n| n.to_string_lossy().to_string())
 }

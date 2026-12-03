@@ -2,16 +2,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autorate;
 mod config;
 mod cull;
 mod develop;
 mod icons;
 mod images;
 mod library_view;
+mod notify;
 mod theme;
 mod widgets;
 
 fn main() -> eframe::Result {
+    notify::init();
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Flightroom 4.0 preview")

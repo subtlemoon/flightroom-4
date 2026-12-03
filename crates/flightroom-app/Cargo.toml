@@ -1,6 +1,6 @@
 [package]
 name = "flightroom-app"
-version = "4.0.0-preview.3"
+version = "4.0.0-preview.4"
 edition = "2021"
 description = "Flightroom 4.0: the Library, Culling and Develop in a native window"
 
@@ -25,6 +25,8 @@ dirs = "6"
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.15"
+tauri-winrt-notification = "0.8"
+windows = { version = "0.62", features = ["Win32_UI_Shell"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37.0", features = ["wgpu", "snapshot", "eframe"] }

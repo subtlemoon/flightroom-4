@@ -30,7 +30,7 @@ Name: "desktopicon"; Description: "Put a shortcut on the desktop"; Flags: unchec
 Source: "..\target\release\flightroom4.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Flightroom 4.0 preview"; Filename: "{app}\flightroom4.exe"
+Name: "{userprograms}\Flightroom 4.0 preview"; Filename: "{app}\flightroom4.exe"; AppUserModelID: "Jaewon.Flightroom4"
 Name: "{userdesktop}\Flightroom 4.0 preview"; Filename: "{app}\flightroom4.exe"; Tasks: desktopicon
 
 [Run]

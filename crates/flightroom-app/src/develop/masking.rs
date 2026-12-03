@@ -512,6 +512,9 @@ impl Develop {
             .map(|(n, d)| (n, w, h, Arc::new(d)))
             .collect();
         self.mk.results.insert((id.clone(), task.clone()), list);
+        if task != "subject" || !self.gr.running() {
+            sh.ai_done("AI mask is ready", super::photo_name(&id));
+        }
         if self.open.as_ref().is_none_or(|o| o.id != id) {
             return;
         }
@@ -687,6 +690,7 @@ impl Develop {
                 AiMsg::Installed { feature, err } => match err {
                     None => {
                         sh.say(format!("{} is downloaded", feature_label(&feature)));
+                        sh.ai_done(format!("{} is downloaded", feature_label(&feature)), "");
                         self.mk.download = None;
                         self.mk.refresh_status();
                         if feature == "denoise" {

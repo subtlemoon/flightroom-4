@@ -68,7 +68,7 @@ pub struct Config {
     pub subfolders: bool,
     /// Culling's order: "name" | "oldest" | "newest" | "largest" | "smallest".
     pub order: String,
-    /// Culling's filter: "all" | "rated" | "unrated" | "stars:N+" | "stars:N".
+    /// Culling's filter: "all" | "rated" | "unrated" | "stars:N+" | "stars:N" | "rejects" (auto-rate's likely rejects).
     pub filter: String,
     /// Percent: 100 = one photo pixel per screen pixel.
     pub zoom: u32,
@@ -79,6 +79,8 @@ pub struct Config {
     pub mood_strength: f64,
     pub mood_subject: bool,
     pub mood_look: bool,
+    /// A Windows notification when an AI job finishes in the background.
+    pub ai_notify: bool,
 }
 
 impl Default for Config {
@@ -98,6 +100,7 @@ impl Default for Config {
             mood_strength: 1.0,
             mood_subject: true,
             mood_look: true,
+            ai_notify: true,
         }
     }
 }

@@ -11,6 +11,7 @@
 // that same size, their edges traced against the picture with a guided filter.
 
 pub mod cache;
+pub mod detect;
 pub mod vision;
 
 use rayon::prelude::*;
@@ -136,11 +137,11 @@ impl Ai {
     }
 
     /// Files a feature needs: the runtime for this system, then its models.
-    /// The AI grade's vision model runs in the window (WebGPU), so it needs no runtime.
+    /// "runtime" is the runtime alone (auto-rate's detector is built into the app).
     fn needs(m: &Manifest, feature: &str) -> Result<Vec<FileInfo>, String> {
         let none = Vec::new();
-        let names = if feature == "grade" { &none } else { m.runtime.get(std::env::consts::OS).ok_or("AI isn't available on this system")? };
-        let models = m.features.get(feature).ok_or_else(|| format!("unknown AI feature {feature}"))?;
+        let names = m.runtime.get(std::env::consts::OS).ok_or("AI isn't available on this system")?;
+        let models = if feature == "runtime" { &none } else { m.features.get(feature).ok_or_else(|| format!("unknown AI feature {feature}"))? };
         names.iter().chain(models).map(|n| m.files.iter().find(|f| &f.name == n).cloned().ok_or_else(|| format!("{n} missing from the manifest"))).collect()
     }
 

@@ -25,11 +25,20 @@ pub struct Shared {
     /// Ratings made this frame, for the other tab.
     pub rated: Vec<(String, i32)>,
     pub pending: Option<Action>,
+    /// On-device AI (masks, Denoise, the AI grade, auto-rate's subjects).
+    pub ai: Arc<flightroom_ai::Ai>,
+    /// AI jobs that finished this frame: (title, what), for a notification when the window is in the background.
+    pub done: Vec<(String, String)>,
 }
 
 impl Shared {
     pub fn say(&mut self, s: String) {
         self.toast = Some((s, Instant::now()));
+    }
+
+    /// An AI job finished (3.x notify.js aiDone): Windows says so when Flightroom isn't the window in front.
+    pub fn ai_done(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.done.push((title.into(), body.into()));
     }
 
     /// Saves stars in the background, one at a time in the order given (so quick
@@ -113,8 +122,11 @@ impl App {
             failed,
             rated: Vec::new(),
             pending: None,
+            ai: Arc::new(flightroom_ai::Ai::new(config::models_dir())),
+            done: Vec::new(),
         };
         let library = Library::new(&mut sh);
+        let ai = sh.ai.clone();
         let mut cull = Cull::new();
         // FR4_OPEN=<folder> opens it in Culling at the start (for testing).
         if let Ok(f) = std::env::var("FR4_OPEN") {
@@ -129,7 +141,7 @@ impl App {
             },
             library,
             cull,
-            develop: Develop::new(),
+            develop: Develop::new(ai),
             ai_status: Default::default(),
         }
     }
@@ -218,7 +230,7 @@ impl App {
     }
 
     fn refresh_ai(&self) {
-        let (ai, out) = (self.develop.ai(), self.ai_status.clone());
+        let (ai, out) = (self.sh.ai.clone(), self.ai_status.clone());
         std::thread::spawn(move || *out.lock().unwrap() = Some(ai.status()));
     }
 
@@ -258,7 +270,7 @@ impl App {
                 ("cpu", "Processor"),
             ] {
                 if ui.selectable_label(st.prefer == k, n).clicked() && st.prefer != k {
-                    match self.develop.ai().prefer(k) {
+                    match self.sh.ai.clone().prefer(k) {
                         Ok(()) => self.refresh_ai(),
                         Err(e) => self.sh.say(format!("Couldn't change it: {e}")),
                     }
@@ -272,6 +284,10 @@ impl App {
             ui.label(widgets::faint(
                 "Your graphics card turned down some models, so those run on the processor.",
             ));
+        }
+        ui.add_space(6.0);
+        if ui.checkbox(&mut self.sh.cfg.ai_notify, "Tell me when an AI job finishes while Flightroom is in the background").changed() {
+            self.sh.cfg.save();
         }
         ui.add_space(4.0);
         ui.label(widgets::faint(format!(
@@ -389,6 +405,11 @@ impl eframe::App for App {
         for (id, n) in std::mem::take(&mut self.sh.rated) {
             self.library.rated(&id, n);
         }
+        // Auto-rate keeps going on the other tabs.
+        if self.tab != Tab::Cull {
+            self.cull.poll(&mut self.sh);
+        }
+        crate::notify::show(&ctx, self.sh.cfg.ai_notify, std::mem::take(&mut self.sh.done));
         if let Some((text, at)) = &self.sh.toast {
             let t = at.elapsed().as_secs_f32();
             if t > 3.5 {
@@ -449,6 +470,52 @@ mod shots {
             .unwrap()
             .save(format!("{out}/{name}.png"))
             .unwrap();
+    }
+
+    /// Culling's auto-rate: FR4_HOME FR4_AI FR4_SHOOT (a folder of photos) FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn autorate_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440.0, 900.0))
+            .with_accessibility_check(false)
+            .wgpu()
+            .build_eframe(|cc| App::new(cc));
+        {
+            let app = h.state_mut();
+            app.tab = Tab::Cull;
+            app.cull.open(&mut app.sh, &shoot, None);
+            app.cull.ar.reset();
+            app.cull.ar.dialog = true;
+        }
+        settle(&mut h);
+        save(&mut h, "autorate-intro");
+        {
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.cull.test_auto(&ctx, &mut app.sh, None, true);
+        }
+        settle(&mut h);
+        save(&mut h, "autorate-running");
+        for _ in 0..200 {
+            settle(&mut h);
+            if !h.state().cull.ar.running() {
+                break;
+            }
+        }
+        settle(&mut h);
+        save(&mut h, "autorate-done");
+        h.state_mut().cull.ar.dialog = false;
+        settle(&mut h);
+        save(&mut h, "cull-suggestion");
+        {
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.cull.test_auto(&ctx, &mut app.sh, Some("sort"), false);
+        }
+        settle(&mut h);
+        save(&mut h, "cull-by-subject");
     }
 
     #[test]

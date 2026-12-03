@@ -12,3 +12,4 @@ pub mod photolib;
 pub mod psd;
 pub mod library;
 pub mod catalog;
+pub mod autorate;

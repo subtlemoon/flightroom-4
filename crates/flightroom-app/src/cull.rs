@@ -2,10 +2,12 @@
 //! stars from the keyboard, saved where 3.x and Lightroom read them.
 
 use crate::app::Shared;
+use crate::autorate::AutoRate;
 use crate::images::Kind;
 use crate::theme::{self, *};
 use crate::widgets;
 use egui::{Align2, CornerRadius, FontId, Key, Sense, Stroke, Ui};
+use flightroom_core::autorate::{subject_group, subject_name, subject_order, SUBJECT_GROUPS};
 use flightroom_core::catalog::{in_filter, star_filters};
 use flightroom_core::library::{self, list_dirs, Photo};
 use flightroom_core::photolib::PhotoInfo;
@@ -56,6 +58,10 @@ pub struct Cull {
     siblings: Option<Vec<(String, Vec<String>)>>,
     typed: String,
     show_focus: bool,
+    /// Auto-rate: measurements, suggestions, a run.
+    pub ar: AutoRate,
+    /// "all", "sort" (grouped by subject) or a subject group's key (only those).
+    subject_view: String,
 }
 
 impl Cull {
@@ -79,6 +85,8 @@ impl Cull {
             siblings: None,
             typed: String::new(),
             show_focus: false,
+            ar: AutoRate::default(),
+            subject_view: "all".into(),
         }
     }
 
@@ -91,6 +99,13 @@ impl Cull {
             self.shown.clear();
             self.meta.clear();
         }
+        if self.folder.as_deref() != Some(folder.as_str()) {
+            self.subject_view = "all".into();
+            if sh.cfg.filter == "rejects" {
+                sh.cfg.filter = "all".into();
+            }
+        }
+        self.ar.load(&folder);
         self.folder = Some(folder.clone());
         self.want = photo.map(String::from);
         self.zoom = None;
@@ -133,7 +148,17 @@ impl Cull {
     fn refilter(&mut self, sh: &Shared) {
         let keep = self.current().map(|p| p.id.clone());
         let filter = sh.cfg.filter.clone();
-        let mut shown: Vec<usize> = (0..self.photos.len()).filter(|&i| in_filter(&filter, self.rating(&self.photos[i]))).collect();
+        self.ar.refresh(&self.photos);
+        let mut shown: Vec<usize> = (0..self.photos.len())
+            .filter(|&i| {
+                let p = &self.photos[i];
+                if filter == "rejects" {
+                    self.ar.sug.get(&p.id).is_some_and(|s| s.stars == 1)
+                } else {
+                    in_filter(&filter, self.rating(p))
+                }
+            })
+            .collect();
         let order = sh.cfg.order.as_str();
         if order != "name" {
             let key = |i: usize| -> i64 {
@@ -148,6 +173,12 @@ impl Cull {
                 let o = key(a).cmp(&key(b));
                 (if up { o } else { o.reverse() }).then(a.cmp(&b))
             });
+        }
+        // By subject: grouped (shot order kept within a group, not analyzed last), or one group only.
+        match self.subject_view.as_str() {
+            "all" => {}
+            "sort" => shown.sort_by_key(|&i| subject_order(subject_group(self.ar.measured(&self.photos[i].id)))),
+            g => shown.retain(|&i| subject_group(self.ar.measured(&self.photos[i].id)) == g),
         }
         self.shown = shown;
         self.cur = keep.and_then(|id| self.shown.iter().position(|&i| self.photos[i].id == id)).unwrap_or(self.cur.min(self.shown.len().saturating_sub(1)));
@@ -189,6 +220,81 @@ impl Cull {
         if got && (sh.cfg.order == "oldest" || sh.cfg.order == "newest" || sh.cfg.filter != "all") {
             self.refilter(sh);
         }
+        self.poll(sh);
+    }
+
+    /// Auto-rate's measurements as they come in (also called from the other tabs).
+    pub fn poll(&mut self, sh: &mut Shared) {
+        let got = self.ar.poll();
+        if got.more {
+            self.ar.refresh(&self.photos);
+            if self.subject_view != "all" || sh.cfg.filter == "rejects" {
+                self.refilter(sh);
+            }
+        }
+        if let Some((n, stopped)) = got.finished {
+            self.ar.refresh(&self.photos);
+            self.refilter(sh);
+            if !stopped && n > 0 {
+                let rejects = self.ar.sug.values().filter(|s| s.stars == 1).count();
+                let what = format!("{n} photo{} analyzed, {rejects} likely reject{}", if n == 1 { "" } else { "s" }, if rejects == 1 { "" } else { "s" });
+                sh.say(format!("Auto-rate: {what}"));
+                sh.ai_done("Auto-rate is done", what);
+            }
+        }
+    }
+
+    /// Screenshot test: a subject view, and auto-rate's analysis.
+    #[cfg(test)]
+    pub fn test_auto(&mut self, ctx: &egui::Context, sh: &mut Shared, view: Option<&str>, analyze: bool) {
+        if let Some(v) = view {
+            self.subject_view = v.into();
+            self.refilter(sh);
+        }
+        if analyze {
+            self.analyze(ctx, sh);
+        }
+    }
+
+    fn analyze(&mut self, ctx: &egui::Context, sh: &Shared) {
+        self.ar.analyze(ctx, &sh.photos, &sh.ai, &self.photos);
+    }
+
+    /// Accepts auto-rate's suggestion for the photo on screen (Enter).
+    fn accept(&mut self, sh: &mut Shared) {
+        let Some(p) = self.current().cloned() else { return };
+        let Some(stars) = self.ar.sug.get(&p.id).map(|s| s.stars) else { return };
+        if !self.ar.may_rate(&p.id, self.rating(&p)) {
+            return;
+        }
+        self.ar.applied(&[(p.id.clone(), stars)]);
+        let keep = std::mem::take(&mut self.selected);
+        self.rate(sh, stars);
+        self.selected = keep;
+    }
+
+    /// Writes every suggestion to photos you haven't rated yourself.
+    fn apply_all(&mut self, sh: &mut Shared) {
+        let mut written = Vec::new();
+        for i in 0..self.photos.len() {
+            let p = self.photos[i].clone();
+            let r = self.rating(&p);
+            let Some(stars) = self.ar.sug.get(&p.id).map(|s| s.stars) else { continue };
+            if stars != r && self.ar.may_rate(&p.id, r) {
+                self.photos[i].rating = Some(stars);
+                sh.rate(self.photos[i].clone(), stars);
+                written.push((p.id.clone(), stars));
+            }
+        }
+        self.ar.applied(&written);
+        sh.say(format!("Rated {} photos", written.len()));
+        self.save_stats(sh);
+        self.refilter(sh);
+    }
+
+    /// Photos auto-rate would change: suggested, not rated by you, not already at the suggestion.
+    fn applicable(&self) -> usize {
+        self.photos.iter().filter(|p| self.ar.sug.get(&p.id).is_some_and(|s| s.stars != self.rating(p) && self.ar.may_rate(&p.id, self.rating(p)))).count()
     }
 
     /// Reads every photo's shooting info in the background (for the date order and the info line).
@@ -267,6 +373,7 @@ impl Cull {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(ui, |ui| self.stage(ui, sh));
         self.delete_dialog(ui, sh);
+        self.auto_dialog(ui, sh);
         // Pictures kept: the photo on screen and its neighbours.
         let mut keep = HashSet::new();
         if let Some(p) = self.current() {
@@ -352,6 +459,12 @@ impl Cull {
                     self.selected = self.shown.iter().map(|&i| self.photos[i].id.clone()).collect();
                 }
                 Key::Delete => self.ask_delete(),
+                Key::Enter if !modifiers.command => {
+                    let had = self.current().and_then(|p| self.ar.sug.get(&p.id).map(|s| (s.stars, self.ar.may_rate(&p.id, self.rating(p)))));
+                    if let Some((_, true)) = had {
+                        self.accept(sh);
+                    }
+                }
                 Key::F => self.show_focus = !self.show_focus,
                 Key::D if !modifiers.command => sh.pending = self.develop_action(),
                 _ => {}
@@ -415,6 +528,7 @@ impl Cull {
                         sh.images.forget(id);
                     }
                     self.photos.retain(|p| !ids.contains(&p.id));
+                    self.ar.forget(&ids);
                     self.selected.clear();
                     let at = self.cur;
                     self.refilter(sh);
@@ -459,17 +573,26 @@ impl Cull {
                 sh.cfg.save();
                 self.refilter(sh);
             }
-            let label = star_filters().into_iter().find(|(k, _)| *k == sh.cfg.filter).map_or("Stars…".to_string(), |(_, l)| l);
+            let measured = self.ar.measured_count(&self.photos);
+            let label = if sh.cfg.filter == "rejects" { "Likely rejects".to_string() } else { star_filters().into_iter().find(|(k, _)| *k == sh.cfg.filter).map_or("Stars…".to_string(), |(_, l)| l) };
             let before = sh.cfg.filter.clone();
             egui::ComboBox::from_id_salt("cull-stars").selected_text(label).width(140.0).show_ui(ui, |ui| {
                 for (k, l) in star_filters() {
                     ui.selectable_value(&mut sh.cfg.filter, k, l);
+                }
+                if measured > 0 {
+                    let n = self.ar.sug.values().filter(|s| s.stars == 1).count();
+                    ui.selectable_value(&mut sh.cfg.filter, "rejects".to_string(), format!("Likely rejects ({n})"));
                 }
             });
             if sh.cfg.filter != before {
                 sh.cfg.save();
                 self.refilter(sh);
             }
+            ui.add_space(8.0);
+            self.subject_menu(ui, sh);
+            ui.add_space(8.0);
+            self.auto_button(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let more = egui::containers::menu::MenuButton::from_button(egui::Button::image(theme::icon("more", 18.0, TEXT2)).frame(false).min_size(egui::vec2(32.0, 32.0)));
                 more.ui(ui, |ui| {
@@ -529,6 +652,241 @@ impl Cull {
                 }
             });
         });
+    }
+
+    /// "Subject…": all photos, sorted by subject, or one kind only (finding the missing subjects first).
+    fn subject_menu(&mut self, ui: &mut Ui, sh: &mut Shared) {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for p in &self.photos {
+            *counts.entry(subject_group(self.ar.measured(&p.id))).or_default() += 1;
+        }
+        let unknown = counts.get("unknown").copied().unwrap_or(0);
+        let finding = self.ar.running() && self.subject_view != "all";
+        let label = match self.subject_view.as_str() {
+            _ if finding => {
+                let r = self.ar.run.as_ref().unwrap();
+                format!("Finding subjects {}/{}", r.done, r.total)
+            }
+            "all" => "Subject…".to_string(),
+            "sort" => "Sort by subject".to_string(),
+            g => format!("Only {}", subject_name(g).to_lowercase()),
+        };
+        let mut view = self.subject_view.clone();
+        let r = egui::ComboBox::from_id_salt("cull-subject")
+            .selected_text(label)
+            .width(if finding { 170.0 } else { 140.0 })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut view, "all".to_string(), format!("All subjects ({})", self.photos.len()));
+                ui.selectable_value(&mut view, "sort".to_string(), "Sort by subject");
+                for (k, l) in SUBJECT_GROUPS {
+                    let n = counts.get(k).copied().unwrap_or(0);
+                    ui.add_enabled_ui(n > 0 || unknown > 0, |ui| {
+                        ui.selectable_value(&mut view, k.to_string(), format!("Only {} ({n})", l.to_lowercase()));
+                    });
+                }
+            })
+            .response
+            .on_hover_text("Sort or show photos by what they're of (people, vehicles, animals…), found by AI on this computer");
+        crate::develop::ai_ring(ui, r.rect.expand(1.0), finding);
+        if view != self.subject_view {
+            self.subject_view = view;
+            // Grouping needs every photo's subject: picking a view finds the missing ones.
+            if self.subject_view != "all" && unknown > 0 {
+                self.analyze(ui.ctx(), sh);
+            }
+            self.refilter(sh);
+        }
+    }
+
+    fn auto_button(&mut self, ui: &mut Ui) {
+        let label = match &self.ar.run {
+            Some(r) => format!("Analyzing {}/{}", r.done, r.total),
+            None => "Auto-rate".to_string(),
+        };
+        let r = ui.add(egui::Button::new(label).min_size(egui::vec2(0.0, 28.0))).on_hover_text("Suggests stars from sharpness, exposure and bursts, with AI finding each photo's subject");
+        crate::develop::ai_ring(ui, r.rect.expand(1.0), self.ar.running());
+        if r.clicked() {
+            self.ar.dialog = true;
+        }
+    }
+
+    /// The Auto-rate window (3.x AutoRatePanel).
+    fn auto_dialog(&mut self, ui: &mut Ui, sh: &mut Shared) {
+        if !self.ar.dialog {
+            return;
+        }
+        let total = self.photos.len();
+        let measured = self.ar.measured_count(&self.photos);
+        let left = total - measured;
+        let sug: Vec<&flightroom_core::autorate::Suggestion> = self.photos.iter().filter_map(|p| self.ar.sug.get(&p.id)).collect();
+        let counts: Vec<(i32, usize)> = [4, 3, 2, 1].iter().map(|&n| (n, sug.iter().filter(|s| s.stars == n).count())).collect();
+        let soft = sug.iter().filter(|s| s.soft).count();
+        let dups = sug.iter().filter(|s| s.duplicate).count();
+        let bursts = sug.iter().filter(|s| s.group_size > 1).map(|s| s.group).collect::<HashSet<_>>().len();
+        let max = counts.iter().map(|c| c.1).max().unwrap_or(1).max(1);
+        let applicable = self.applicable();
+        let hand = self.photos.iter().filter(|p| !self.ar.may_rate(&p.id, self.rating(p))).count();
+        #[derive(PartialEq)]
+        enum Do {
+            Nothing,
+            Close,
+            Analyze,
+            Apply,
+            Review,
+            Reset,
+            Stop,
+        }
+        let mut act = Do::Nothing;
+        let m = egui::Modal::new(egui::Id::unique("cull-autorate")).frame(egui::Frame::popup(ui.style()).inner_margin(24)).show(ui.ctx(), |ui| {
+            ui.set_width(480.0);
+            ui.label(egui::RichText::new("Auto-rate").font(theme::semibold(17.0)).color(TEXT));
+            ui.add_space(10.0);
+            if let Some(r) = &self.ar.run {
+                ui.label(widgets::dim(format!("{}… {} of {}", r.note.as_deref().filter(|n| n.ends_with('…')).unwrap_or("Looking at photos"), r.done, r.total)));
+                ui.add_space(6.0);
+                widgets::bar(ui, r.done as f32 / r.total.max(1) as f32, 432.0);
+                ui.add_space(6.0);
+                if let Some(n) = r.note.as_deref().filter(|n| !n.ends_with('…')) {
+                    ui.label(widgets::faint(n));
+                }
+                ui.label(widgets::faint("You can close this window; it keeps going."));
+            } else if measured == 0 {
+                ui.label(widgets::dim("Flightroom looks at each photo's built-in preview and suggests stars:"));
+                ui.add_space(6.0);
+                for (b, t) in [
+                    ("Subject:", "a small AI model finds what the photo is of (a kart, car, bike, person, animal) and focus is judged on that. Hover a suggestion to see what it picked."),
+                    ("Sort by subject:", "once analyzed, the Subject menu groups photos into people, vehicles, animals and the rest."),
+                    ("Sharpness:", "missed focus and motion blur on the subject, checked on the full-size preview, as you'd see it zoomed in. A person's is checked at the head. A blurred background is fine. Without a clear subject, the middle of the frame counts."),
+                    ("Exposure:", "blown highlights, crushed shadows, very dark or bright frames."),
+                    ("Bursts:", "similar shots taken seconds apart. The best one keeps its stars, and the rest get one star less."),
+                ] {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(egui::RichText::new(b).color(TEXT).strong());
+                        ui.label(widgets::dim(t));
+                    });
+                    ui.add_space(2.0);
+                }
+                ui.add_space(6.0);
+                ui.label(widgets::faint("Nothing is changed until you accept. Photos you've rated yourself are never changed. Everything runs on this PC; the first time, the AI runtime downloads (it's shared with Develop's AI)."));
+            } else {
+                ui.label(widgets::dim(format!(
+                    "{measured} of {total} photos analyzed{}. Found {soft} soft or blurry and {dups} extra shots in {bursts} bursts.",
+                    if left > 0 { format!(" ({left} not yet)") } else { String::new() }
+                )));
+                ui.add_space(10.0);
+                for (n, c) in &counts {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(96.0, 18.0), Sense::hover());
+                        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, format!("{}{}", "★".repeat(*n as usize), if *n == 1 { " reject?" } else { "" }), FontId::proportional(12.0), if *n == 1 { MUTED } else { STAR });
+                        let (b, _) = ui.allocate_exact_size(egui::vec2(300.0, 18.0), Sense::hover());
+                        let bar = egui::Rect::from_min_size(egui::pos2(b.left(), b.center().y - 4.0), egui::vec2(b.width(), 8.0));
+                        ui.painter().rect_filled(bar, CornerRadius::same(4), WELL);
+                        let mut f = bar;
+                        f.set_width(bar.width() * *c as f32 / max as f32);
+                        ui.painter().rect_filled(f, CornerRadius::same(4), if *n == 1 { FAINT } else { TEXT2 });
+                        ui.label(widgets::dim(c.to_string()));
+                    });
+                }
+                ui.add_space(10.0);
+                ui.label(widgets::faint(format!(
+                    "★★★★ goes to the best third of the sharp keepers, ★★★ to most of the rest and ★★ to the weakest. Photos a little soft at full size get at most ★★★, soft ones ★★. Five stars are left for you to give.{} Press Enter on a photo to accept just that suggestion.",
+                    if hand > 0 { format!(" {hand} photos you rated yourself won't be touched.") } else { String::new() }
+                )));
+            }
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.ar.running() {
+                        if widgets::button(ui, "Stop").clicked() {
+                            act = Do::Stop;
+                        }
+                        if widgets::button(ui, "Close").clicked() {
+                            act = Do::Close;
+                        }
+                        return;
+                    }
+                    if measured > 0 {
+                        let r = ui.add_enabled(applicable > 0, egui::Button::new(egui::RichText::new(format!("Rate {applicable} photos")).color(ACCENT_INK)).fill(ACCENT).min_size(egui::vec2(0.0, 30.0)));
+                        if r.clicked() {
+                            act = Do::Apply;
+                        }
+                        if widgets::button(ui, "Review likely rejects").clicked() {
+                            act = Do::Review;
+                        }
+                    }
+                    if left > 0 {
+                        let text = if left == total { format!("Analyze {total} photos") } else { format!("Analyze {left} new photos") };
+                        let r = if measured == 0 { widgets::primary(ui, &text) } else { widgets::button(ui, &text) };
+                        if r.clicked() {
+                            act = Do::Analyze;
+                        }
+                    }
+                    if measured > 0 && widgets::button(ui, "Start over").clicked() {
+                        act = Do::Reset;
+                    }
+                });
+            });
+        });
+        if m.should_close() && act == Do::Nothing {
+            act = Do::Close;
+        }
+        match act {
+            Do::Nothing => {}
+            Do::Close => self.ar.dialog = false,
+            Do::Analyze => self.analyze(ui.ctx(), sh),
+            Do::Apply => {
+                self.apply_all(sh);
+                self.ar.dialog = false;
+            }
+            Do::Review => {
+                sh.cfg.filter = "rejects".into();
+                sh.cfg.save();
+                self.ar.dialog = false;
+                self.refilter(sh);
+            }
+            Do::Reset => {
+                self.ar.reset();
+                self.refilter(sh);
+            }
+            Do::Stop => self.ar.stop(),
+        }
+    }
+
+    /// Auto-rate's suggestion for the photo on screen, above the stars (3.x Suggestion).
+    fn suggestion(&mut self, ui: &mut Ui, sh: &mut Shared, p: &Photo, rect: egui::Rect) {
+        self.ar.hover = false;
+        let Some(sug) = self.ar.sug.get(&p.id).cloned() else { return };
+        let rating = self.rating(p);
+        let stars = "★".repeat(sug.stars as usize);
+        let may = self.ar.may_rate(&p.id, rating);
+        let (label, action) = if self.ar.a.applied.get(&p.id) == Some(&rating) && rating > 0 {
+            (format!("Auto-rated {stars}"), false)
+        } else if rating == sug.stars {
+            (format!("Matches the suggestion {stars}"), false)
+        } else if !may {
+            (format!("Suggested {stars} · you rated it yourself"), false)
+        } else {
+            (format!("Suggested {stars}{}", if sug.stars == 1 { " · likely reject" } else { "" }), true)
+        };
+        let why = sug.reasons.join(" · ");
+        let subject = self.ar.measured(&p.id).is_some_and(|m| m.subject.is_some());
+        let area = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 112.0), egui::vec2((rect.width() - 32.0).min(720.0), 40.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)));
+        let frame = egui::Frame::new().fill(egui::Color32::from_black_alpha(170)).corner_radius(CornerRadius::same(R2)).inner_margin(egui::Margin::symmetric(12, 6)).stroke(Stroke::new(1.0, if sug.stars == 1 { white(40) } else { LINE }));
+        let shown = frame.show(&mut child, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(label).size(13.0).color(if sug.stars == 1 { TEXT2 } else { TEXT }));
+                ui.add(egui::Label::new(egui::RichText::new(why).size(12.0).color(MUTED)).truncate());
+                if subject {
+                    ui.label(egui::RichText::new("Subject").size(11.0).color(TEXT2)).on_hover_text("Focus was checked on this part of the photo");
+                }
+                if action && ui.add(egui::Button::new(egui::RichText::new("Accept  Enter").size(12.0))).clicked() {
+                    self.accept(sh);
+                }
+            });
+        });
+        self.ar.hover = shown.response.contains_pointer();
     }
 
     fn stage(&mut self, ui: &mut Ui, sh: &mut Shared) {
@@ -633,6 +991,13 @@ impl Cull {
         if self.show_focus {
             self.focus_boxes(&painter, &p, fit_rect);
         }
+        // The subject auto-rate judged focus on, while the pointer is on its suggestion.
+        if self.ar.hover && self.zoom.is_none() {
+            if let Some(b) = self.ar.measured(&p.id).and_then(|m| m.subject.as_ref()).map(|s| s.rect) {
+                let r = egui::Rect::from_min_size(fit_rect.min + egui::vec2(b.x as f32 * fit_rect.width(), b.y as f32 * fit_rect.height()), egui::vec2(b.w as f32 * fit_rect.width(), b.h as f32 * fit_rect.height()));
+                painter.rect_stroke(r, CornerRadius::same(3), Stroke::new(2.0, ACCENT), egui::StrokeKind::Middle);
+            }
+        }
         self.overlay(ui, sh, &p, rect);
     }
 
@@ -670,6 +1035,7 @@ impl Cull {
             line.extend(shot_line(m));
         }
         child.label(egui::RichText::new(line.join("   ·   ")).size(13.0).color(TEXT2));
+        self.suggestion(ui, sh, p, rect);
     }
 
     fn filmstrip(&mut self, ui: &mut Ui, sh: &mut Shared) {
@@ -709,10 +1075,28 @@ impl Cull {
                     t.paint(&painter.with_clip_rect(inner.intersect(painter.clip_rect())), ir);
                 }
                 let rating = self.rating(&p);
-                if rating > 0 {
+                let suggested = self.ar.sug.get(&p.id).map_or(0, |s| s.stars);
+                if rating > 0 || suggested > 0 {
                     let sr = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 16.0), r.max);
                     painter.rect_filled(sr, CornerRadius { nw: 0, ne: 0, sw: R, se: R }, egui::Color32::from_black_alpha(150));
-                    painter.text(sr.center(), Align2::CENTER_CENTER, "★".repeat(rating as usize), FontId::proportional(10.0), STAR);
+                    if rating > 0 {
+                        painter.text(sr.center(), Align2::CENTER_CENTER, "★".repeat(rating as usize), FontId::proportional(10.0), STAR);
+                    } else {
+                        // Suggested by auto-rate, not given yet.
+                        painter.text(sr.center(), Align2::CENTER_CENTER, "☆".repeat(suggested as usize), FontId::proportional(10.0), white(150));
+                    }
+                }
+                // Sorted by subject: where each group starts.
+                if self.subject_view == "sort" {
+                    let g = subject_group(self.ar.measured(&p.id));
+                    let starts = k == 0 || subject_group(self.ar.measured(&self.photos[self.shown[k - 1]].id)) != g;
+                    if starts {
+                        let text = subject_name(g);
+                        let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(10.0), TEXT);
+                        let tr = egui::Rect::from_min_size(r.min + egui::vec2(3.0, 3.0), galley.size() + egui::vec2(8.0, 4.0));
+                        painter.rect_filled(tr, CornerRadius::same(4), egui::Color32::from_black_alpha(190));
+                        painter.galley(tr.min + egui::vec2(4.0, 2.0), galley, TEXT);
+                    }
                 }
                 let border = if k == cur {
                     ACCENT

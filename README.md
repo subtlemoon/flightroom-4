@@ -53,7 +53,7 @@ Develop button) from Culling and the Library, on the photos shown there.
 Not in 4.0 Develop yet: looks (.cube), presets, copy/paste settings,
 crop tool on the photo, JPEG/HEIC/PSD files, export.
 
-## Stage 4: AI (preview, first half)
+## Stage 4: AI
 
 - `crates/flightroom-ai`: 3.x's `ai.rs` without Tauri (model downloads from the
   `ai-models-1` release, checked by hash; masks; AI Denoise; its result cache)
@@ -68,8 +68,21 @@ crop tool on the photo, JPEG/HEIC/PSD files, export.
   denoise_runs describes -- --ignored` (FR4_AI, FR4_PIC) and the app's
   `shots`, `denoise_shots`, `grade_shots` tests.
 
-Still to come in stage 4: Culling subject sort and face focus (needs an ONNX
-detector in place of 3.x's MediaPipe one) and AI-done notifications.
+- Culling auto-rate (4.0.0-preview.4): `flightroom-core/src/autorate.rs` is
+  3.x's `analyze.js`, `subject.js` and `subjects.js` (sharpness, full-size blur
+  judged at a person's head, exposure, bursts, suggested stars, subject groups;
+  the same JSON, checked against 3.x's own functions). `flightroom-ai/src/detect.rs`
+  runs the detector 3.x uses (MediaPipe's EfficientDet-Lite2, int8, Apache-2.0),
+  converted to ONNX with tf2onnx and built into the app
+  (`crates/flightroom-ai/models/detector.onnx`), decoded with MediaPipe's anchors
+  and per-class suppression. It needs only the AI runtime (a small download).
+  Results are kept per folder in the data folder's `autorate/`.
+- AI-done notifications (`src/notify.rs`): a Windows notification and a taskbar
+  flash when Denoise, an AI mask, an AI grade, a download or auto-rate finishes
+  while the window is in the background. Settings turns it off.
+- Checks: `cargo test -p flightroom-core autorate`, and with real photos and models
+  `measures_a_folder` and `autorate_shots` (FR4_SHOOT, FR4_AI) and
+  `flightroom-ai finds_people` (FR4_PIC).
 
 ## Proving it matches 3.x
 

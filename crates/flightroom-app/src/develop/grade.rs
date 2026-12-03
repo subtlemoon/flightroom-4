@@ -260,6 +260,7 @@ impl Develop {
                     r.graded = Some((settings.clone(), last.clone(), *w, *h, *chroma));
                 }
                 self.gr.busy = Some(("Finding the subject".into(), 0.7));
+                sh.ai_done("AI grade is done", "");
                 self.grade_finish();
                 true
             }
@@ -434,5 +435,12 @@ mod tests {
         assert_eq!(super::toggle_word("", "Warm"), "warm");
         assert_eq!(super::toggle_word("moody", "Warm"), "moody warm");
         assert_eq!(super::toggle_word("moody warm", "Warm"), "moody");
+    }
+}
+
+impl Grade {
+    /// An AI grade is under way.
+    pub(super) fn running(&self) -> bool {
+        self.run.is_some()
     }
 }
