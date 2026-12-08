@@ -81,7 +81,7 @@ pub struct Opened {
     pub id: String,
     pub as_shot: TempTint,
     pub settings: Settings,
-    /// Why 4.0 can't show this photo's edits right yet (masks, a look, Retouch layers).
+    /// Why 4.0 can't show this photo's edits right yet (a look).
     pub problem: Option<String>,
     /// The developed frame's full size (oriented, cropped).
     pub frame: [f64; 2],
@@ -592,13 +592,8 @@ fn open_photo(
     ren.set_source(src);
     let Photo { raw, info, geo, .. } = &p;
     let denoised = !raw.rendered() && p.dn_file(dirs).1.is_some();
-    let problem = ren.prepare(info, &settings).err().map(|e| {
-        let what = if e.contains("look") {
-            "a creative profile (look)"
-        } else {
-            "Retouch layers"
-        };
-        format!("This photo has {what}, which 4.0 can't show yet. Edit it in 3.x for now.")
+    let problem = ren.prepare(info, &settings).err().map(|_| {
+        "This photo has a creative profile (look), which 4.0 can't show yet. Edit it in 3.x for now.".to_string()
     });
     let f = geo.frame(settings.crop.as_ref());
     let opened = Opened {
