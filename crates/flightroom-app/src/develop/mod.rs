@@ -6,6 +6,7 @@ mod engine;
 mod grade;
 mod masking;
 mod retouch;
+mod rtmenu;
 pub use masking::ai_ring;
 pub mod panels;
 
@@ -499,6 +500,10 @@ impl Develop {
             sh.say(t);
         }
         if self.rt.on {
+            egui::Panel::top("rt-menus")
+                .exact_size(28.0)
+                .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(12, 2)).stroke(Stroke::new(1.0, LINE)))
+                .show(ui, |ui| self.rt_menus(ui));
             egui::Panel::top("rt-opts")
                 .exact_size(44.0)
                 .frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(16, 0)).stroke(Stroke::new(1.0, LINE)))
@@ -533,6 +538,9 @@ impl Develop {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(STAGE))
             .show(ui, |ui| self.stage(ui));
+        if self.rt.on {
+            self.rt_dialogs(&ctx);
+        }
     }
 
     fn keys(&mut self, ui: &mut Ui, sh: &mut Shared) {

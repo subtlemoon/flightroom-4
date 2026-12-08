@@ -691,6 +691,13 @@ mod shots {
         h.key_press(egui::Key::Escape);
         settle(&mut h);
         save(&mut h, "retouch-done");
+        h.state_mut().develop.test_fx();
+        settle(&mut h);
+        save(&mut h, "retouch-filter");
+        h.key_press(egui::Key::Enter);
+        h.state_mut().develop.test_style_dialog();
+        settle(&mut h);
+        save(&mut h, "retouch-style");
     }
 
     /// FR4_HOME=<empty dir> FR4_AI=<models> FR4_SHOOT=<folder with one subfolder of RAW files> FR4_SHOTS=<out dir>

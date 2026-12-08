@@ -204,6 +204,7 @@ pub struct Rt {
     pub(super) shape_opts: ShapeOpts,
     /// Free Transform: what's being transformed, its box (oriented px, before the transform), and the transform then and now.
     pub(super) xform: Option<Xform>,
+    pub(super) dialog: Option<super::rtmenu::Dialog>,
     /// Screen points per photo px, as last drawn.
     pub(super) k: f64,
 }
@@ -246,6 +247,7 @@ impl Default for Rt {
             type_opts: TypeOpts { font: "Arial".into(), size: 0.05, bold: false, italic: false, align: "left" },
             shape_opts: ShapeOpts { no_fill: false, stroke_on: false, stroke_w: 0.002, radius: 0.0, sides: 5.0, star: false, weight: 0.003 },
             xform: None,
+            dialog: None,
         }
     }
 }
@@ -264,6 +266,7 @@ impl Rt {
         self.outline = None;
         self.typing = None;
         self.xform = None;
+        self.dialog = None;
     }
 
     fn set_selection(&mut self, sel: Option<Value>) {
@@ -709,6 +712,27 @@ impl Develop {
         self.add_adjustment(t);
         let id = self.rt.active.clone().unwrap_or_default();
         self.change_layer(&id, |l| l["adj"]["hue"] = json!(120), true);
+    }
+
+    // For the menus (rtmenu.rs).
+    pub(super) fn change_layer_pub(&mut self, id: &str, f: impl FnOnce(&mut Value), done: bool) {
+        self.change_layer(id, f, done);
+    }
+    pub(super) fn cur_layer_pub(&self) -> Option<&Value> {
+        self.cur_layer()
+    }
+    pub(super) fn layers_pub(&self) -> &[Value] {
+        self.layers()
+    }
+    pub(super) fn photo_copy_pub(&mut self) -> String {
+        self.photo_copy();
+        self.rt.active.clone().unwrap_or_default()
+    }
+    pub(super) fn fill_pub(&mut self, fg: bool) {
+        self.fill_with(if fg { self.rt.fg } else { self.rt.bg });
+    }
+    pub(super) fn add_adjustment_pub(&mut self, t: &str) {
+        self.add_adjustment(t);
     }
 
     fn photo_copy(&mut self) {
@@ -2168,6 +2192,10 @@ impl Develop {
         }
         resp.context_menu(|ui| {
             self.rt.active = Some(id.clone());
+            if rx::kind_of(l) != "group" && ui.button("Blending Options…").clicked() {
+                self.open_style("blend");
+                ui.close();
+            }
             if ui.button("Duplicate Layer").clicked() {
                 self.duplicate(&id);
                 ui.close();
@@ -2239,6 +2267,15 @@ impl Develop {
         if kind == "adjust" {
             self.adjust_props(ui, &id, &l["adj"]);
         }
+        if kind != "group" {
+            ui.horizontal(|ui| {
+                let on = l["style"].as_object().is_some_and(|o| o.values().any(|v| v["on"].as_bool() == Some(true)));
+                if ui.button(if on { "Layer Style (on)…" } else { "Layer Style…" }).clicked() {
+                    self.open_style("blend");
+                }
+            });
+        }
+        self.filters_props(ui, &l);
         if (rx::paintable(kind) || kind == "stretch") && rx::tf_of(&l["tf"]).is_some() {
             ui.horizontal(|ui| {
                 ui.label(widgets::faint("Moved / transformed"));
@@ -2278,6 +2315,8 @@ impl Develop {
             ui.label(widgets::faint(match kind {
                 "group" => "A group: its blend mode, opacity and mask apply to the layers in it.",
                 "photo" => "A copy of the developed photo: Develop changes flow through it.",
+                "text" => "Click the words with the Type tool (T) to change them; the bar at the top sets the font.",
+                "shape" => "Ctrl+T sizes and turns it.",
                 _ => "Paint on it with the brushes; a mask (the button under Layers) hides parts of it.",
             }));
         }
