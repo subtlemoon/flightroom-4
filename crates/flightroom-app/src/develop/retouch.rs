@@ -34,6 +34,14 @@ pub const TOOL_GROUPS: &[&[ToolDef]] = &[
     &[("gradient", "Gradient Tool", "gradient", "G")],
     &[("blur", "Blur Tool", "blurTool", "R"), ("sharpen", "Sharpen Tool", "sharpenTool", "R"), ("smudge", "Smudge Tool", "smudge", "R")],
     &[("dodge", "Dodge Tool", "dodge", "O"), ("burn", "Burn Tool", "burn", "O"), ("sponge", "Sponge Tool", "sponge", "O")],
+    &[("type", "Horizontal Type Tool", "type", "T")],
+    &[
+        ("rect", "Rectangle Tool", "shapeRect", "U"),
+        ("ellipseShape", "Ellipse Tool", "shapeEllipse", "U"),
+        ("triangle", "Triangle Tool", "triangle", "U"),
+        ("polygonShape", "Polygon Tool", "polygon", "U"),
+        ("line", "Line Tool", "line", "U"),
+    ],
     &[("hand", "Hand Tool", "hand", "H")],
     &[("zoom", "Zoom Tool", "zoom", "Z")],
 ];
@@ -43,6 +51,16 @@ fn tool_def(id: &str) -> Option<(usize, ToolDef)> {
 }
 
 const BRUSHES: &[&str] = &["brush", "pencil", "eraser", "clone", "spot", "heal", "blur", "sharpen", "smudge", "dodge", "burn", "sponge"];
+fn shape_kind(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "rect" => "rect",
+        "ellipseShape" => "ellipse",
+        "triangle" => "triangle",
+        "polygonShape" => "polygon",
+        "line" => "line",
+        _ => return None,
+    })
+}
 const SELECTORS: &[&str] = &["marquee", "ellipse", "lasso", "polygon"];
 /// Tools that work on the photo's pixels, so they go on a layer of their own over an adjustment or fill layer.
 const PIXEL_TOOLS: &[&str] = &["clone", "heal", "spot", "patch", "redeye", "blur", "sharpen", "smudge", "dodge", "burn", "sponge"];
@@ -102,7 +120,43 @@ pub enum Want {
     Dropper { x: f64, y: f64, bg: bool },
 }
 
+pub struct TypeOpts {
+    pub font: String,
+    pub size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub align: &'static str,
+}
+
+pub struct ShapeOpts {
+    pub no_fill: bool,
+    pub stroke_on: bool,
+    pub stroke_w: f64,
+    pub radius: f64,
+    pub sides: f64,
+    pub star: bool,
+    pub weight: f64,
+}
+
+#[derive(Clone)]
+pub struct Xform {
+    pub layer: bool,
+    pub id: String,
+    pub bx: [f64; 4],
+    pub tf0: rx::Tf,
+    pub tf: rx::Tf,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Handle {
+    Move,
+    Rotate,
+    /// A side or corner: x and y of the handle in the box (-1, 0, 1).
+    Side(i8, i8),
+}
+
 pub(super) enum Drag {
+    Xf { h: Handle, m0: rx::Tf, p0: [f64; 2], c: [f64; 2] },
     Stroke { layer: String, mask: bool, op: String, last: Pos2, spot: bool },
     Box { start: [f64; 2], at: Pos2, end: [f64; 2], mode: String, alt: bool },
     Lasso { pts: Vec<[f64; 2]>, mode: String, at: Pos2 },
@@ -144,6 +198,12 @@ pub struct Rt {
     pub(super) oh: f64,
     pub(super) curve_ch: usize,
     pub(super) curve_drag: Option<usize>,
+    /// The type layer being typed on.
+    pub(super) typing: Option<String>,
+    pub(super) type_opts: TypeOpts,
+    pub(super) shape_opts: ShapeOpts,
+    /// Free Transform: what's being transformed, its box (oriented px, before the transform), and the transform then and now.
+    pub(super) xform: Option<Xform>,
     /// Screen points per photo px, as last drawn.
     pub(super) k: f64,
 }
@@ -182,6 +242,10 @@ impl Default for Rt {
             curve_ch: 0,
             curve_drag: None,
             k: 1.0,
+            typing: None,
+            type_opts: TypeOpts { font: "Arial".into(), size: 0.05, bold: false, italic: false, align: "left" },
+            shape_opts: ShapeOpts { no_fill: false, stroke_on: false, stroke_w: 0.002, radius: 0.0, sides: 5.0, star: false, weight: 0.003 },
+            xform: None,
         }
     }
 }
@@ -198,6 +262,8 @@ impl Rt {
         self.edit_mask = false;
         self.waiting = false;
         self.outline = None;
+        self.typing = None;
+        self.xform = None;
     }
 
     fn set_selection(&mut self, sel: Option<Value>) {
@@ -638,6 +704,7 @@ impl Develop {
         self.insert_layer(l);
     }
 
+    #[cfg(test)]
     pub(super) fn test_add_adjustment(&mut self, t: &str) {
         self.add_adjustment(t);
         let id = self.rt.active.clone().unwrap_or_default();
@@ -868,6 +935,25 @@ impl Develop {
     /// Photoshop's keys in Retouch. Returns true when the key was Retouch's.
     pub(super) fn rt_key(&mut self, key: Key, m: egui::Modifiers) -> bool {
         let ctrl = m.command;
+        if self.rt.xform.is_some() {
+            match key {
+                Key::Enter => {
+                    self.commit_transform();
+                    return true;
+                }
+                Key::Escape => {
+                    self.cancel_transform();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if key == Key::T && ctrl {
+            if self.rt.xform.is_none() {
+                self.start_transform();
+            }
+            return true;
+        }
         if self.rt.poly.is_some() {
             match key {
                 Key::Escape => {
@@ -1093,8 +1179,18 @@ impl Develop {
     fn rt_down(&mut self, at: Pos2, f: [f64; 2], m: egui::Modifiers, _dbl: bool) {
         let (ow, oh) = (self.rt.ow, self.rt.oh);
         let tool = self.rt.tool;
+        if self.rt.typing.is_some() {
+            self.finish_typing();
+            return;
+        }
+        if self.rt.xform.is_some() {
+            self.xform_down(at, f);
+            return;
+        }
         let inside = self.rt.selection.as_ref().is_some_and(|s| rx::in_selection(s, f[0], f[1], ow, oh));
         match tool {
+            "type" => self.type_down(f),
+            t if shape_kind(t).is_some() => self.rt.drag = Some(Drag::Box { start: f, at, end: f, mode: String::new(), alt: m.alt }),
             "dropper" => self.ask_picture(true, 2048, Want::Dropper { x: f[0], y: f[1], bg: m.alt }),
             "polygon" => {
                 let mode = self.sel_mode(m);
@@ -1238,6 +1334,10 @@ impl Develop {
         let (ow, oh) = (self.rt.ow, self.rt.oh);
         let Some(mut d) = self.rt.drag.take() else { return };
         match &mut d {
+            Drag::Xf { h, m0, p0, c } => {
+                let (h, m0, p0, c) = (*h, *m0, *p0, *c);
+                self.xform_move(h, m0, p0, c, [f[0] * ow, f[1] * oh], m);
+            }
             Drag::Stroke { layer, mask, op, last, .. } => {
                 if at.distance(*last) >= 1.5 {
                     *last = at;
@@ -1247,7 +1347,15 @@ impl Develop {
                     self.edit_op(&layer, mask, &op, move |o| o["pts"].as_array_mut().map_or((), |a| a.push(json!(pt))), false);
                 }
             }
-            Drag::Box { end, .. } => *end = f,
+            Drag::Box { start, end, .. } => {
+                *end = f;
+                // Shift: square (or a circle).
+                if m.shift && self.rt.tool != "line" && self.rt.tool != "redeye" {
+                    let (w, h) = ((f[0] - start[0]) * ow, (f[1] - start[1]) * oh);
+                    let s = w.abs().max(h.abs());
+                    *end = [start[0] + w.signum() * s / ow, start[1] + h.signum() * s / oh];
+                }
+            }
             Drag::Lasso { pts, .. } => pts.push(f),
             Drag::MoveSel { at: a } => {
                 if let Some(s) = &self.rt.selection {
@@ -1340,6 +1448,7 @@ impl Develop {
         let tiny = |p: Pos2| p.distance(at) < 3.0;
         let _ = k;
         match d {
+            Drag::Xf { .. } => {}
             Drag::Stroke { layer, mask, op, spot, .. } => {
                 let ops = self.layers().iter().find(|x| x["id"].as_str() == Some(&layer)).map(|x| if mask { x["mask"]["ops"].clone() } else { x["ops"].clone() });
                 let made = ops.as_ref().and_then(|a| a.as_array()).and_then(|a| a.iter().find(|o| o["id"].as_str() == Some(&op))).cloned();
@@ -1382,6 +1491,13 @@ impl Develop {
                         let id = self.mk.new_id();
                         let st = self.rt.opts.get("redeye").and_then(|o| o.strength).unwrap_or(50.0);
                         self.add_op(&t, json!({ "id": id, "t": "redeye", "clip": sel, "strength": st }), true);
+                    }
+                    return;
+                }
+                if let Some(kind) = shape_kind(tool) {
+                    if !small {
+                        let (x0, y0) = if alt && kind != "line" { (2.0 * start[0] - end[0], 2.0 * start[1] - end[1]) } else { (start[0], start[1]) };
+                        self.add_shape(kind, [x0, y0, end[0], end[1]]);
                     }
                     return;
                 }
@@ -1474,7 +1590,9 @@ impl Develop {
             Some(Drag::Box { start, end, alt, .. }) => {
                 let (x0, y0) = if *alt { (2.0 * start[0] - end[0], 2.0 * start[1] - end[1]) } else { (start[0], start[1]) };
                 let (x1, y1) = (end[0], end[1]);
-                let line: Vec<Pos2> = if self.rt.tool == "marquee" {
+                let line: Vec<Pos2> = if self.rt.tool == "line" {
+                    vec![to_screen(start[0], start[1]), to_screen(x1, y1)]
+                } else if matches!(self.rt.tool, "marquee" | "rect" | "triangle" | "polygonShape") {
                     vec![to_screen(x0, y0), to_screen(x1, y0), to_screen(x1, y1), to_screen(x0, y1), to_screen(x0, y0)]
                 } else {
                     (0..=64)
@@ -1498,6 +1616,25 @@ impl Develop {
                 p.circle(b, 3.5, Color32::WHITE, Stroke::NONE);
             }
             _ => {}
+        }
+        if let Some(x) = self.rt.xform.clone() {
+            let m = rx::tf_px(&x.tf, ow, oh);
+            let sc = |px: f64, py: f64| {
+                let q = rx::tf_apply(&m, px, py);
+                to_screen(q[0] / ow, q[1] / oh)
+            };
+            let [x0, y0, x1, y1] = x.bx;
+            let corners = vec![sc(x0, y0), sc(x1, y0), sc(x1, y1), sc(x0, y1), sc(x0, y0)];
+            p.add(egui::Shape::line(corners.clone(), Stroke::new(2.5, Color32::from_black_alpha(110))));
+            p.add(egui::Shape::line(corners, Stroke::new(1.0, Color32::WHITE)));
+            for (hx, hy) in HANDLES {
+                let c = sc(lerp3(x0, x1, hx), lerp3(y0, y1, hy));
+                p.rect(egui::Rect::from_center_size(c, egui::vec2(8.0, 8.0)), CornerRadius::ZERO, Color32::WHITE, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Middle);
+            }
+            p.circle_stroke(sc((x0 + x1) / 2.0, (y0 + y1) / 2.0), 4.0, Stroke::new(1.0, Color32::WHITE));
+        }
+        if let Some(id) = self.rt.typing.clone() {
+            self.type_box(ui, &id, to_screen);
         }
         if let Some((pts, _)) = &self.rt.poly {
             let mut line: Vec<Pos2> = pts.iter().map(|q| to_screen(q[0], q[1])).collect();
@@ -1691,7 +1828,102 @@ impl Develop {
                     ui.label(widgets::faint("Click to pick the foreground colour, Alt+click the background"));
                 }
                 "move" => {
-                    ui.label(widgets::faint("Drag the active layer; arrow keys nudge it"));
+                    if self.rt.xform.is_some() {
+                        if widgets::primary(ui, "Apply").on_hover_text("Enter").clicked() {
+                            self.commit_transform();
+                        }
+                        if ui.button("Cancel").on_hover_text("Escape").clicked() {
+                            self.cancel_transform();
+                        }
+                        ui.label(widgets::faint("Drag inside to move, a handle to size (Shift: freely), outside to turn"));
+                    } else {
+                        if ui.button("Free Transform").on_hover_text("Ctrl+T").clicked() {
+                            self.start_transform();
+                        }
+                        for (label, deg, sx, sy) in [("Rotate 90° left", -90.0, 1.0, 1.0), ("Rotate 90° right", 90.0, 1.0, 1.0), ("Flip Horizontal", 0.0, -1.0, 1.0), ("Flip Vertical", 0.0, 1.0, -1.0)] {
+                            if ui.button(label).clicked() {
+                                self.quick_transform(deg, sx, sy);
+                            }
+                        }
+                        ui.label(widgets::faint("Drag the active layer; arrow keys nudge it"));
+                    }
+                }
+                "type" => {
+                    let cur = self.cur_layer().filter(|l| rx::kind_of(l) == "text").cloned();
+                    let cid = cur.as_ref().and_then(|l| l["id"].as_str()).map(String::from);
+                    // The tool's settings, and the active type layer's too.
+                    let mut t = match &cur {
+                        Some(l) => TypeOpts {
+                            font: l["text"]["font"].as_str().unwrap_or("Arial").into(),
+                            size: rx::num(&l["text"], "size", 0.05),
+                            bold: rx::truthy(&l["text"], "bold"),
+                            italic: rx::truthy(&l["text"], "italic"),
+                            align: match l["text"]["align"].as_str() {
+                                Some("center") => "center",
+                                Some("right") => "right",
+                                _ => "left",
+                            },
+                        },
+                        None => TypeOpts { font: self.rt.type_opts.font.clone(), ..self.rt.type_opts },
+                    };
+                    let before = (t.font.clone(), t.size, t.bold, t.italic, t.align);
+                    egui::ComboBox::from_id_salt("rt-font").selected_text(t.font.clone()).show_ui(ui, |ui| {
+                        for f in ["Arial", "Helvetica", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Times New Roman", "Courier New", "Impact", "Comic Sans MS"] {
+                            if ui.selectable_label(t.font == f, f).clicked() {
+                                t.font = f.into();
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let mut px = (t.size * l).round();
+                    if num_field(ui, "Size", &mut px, 4.0..=(l * 0.5).round(), " px", "Ctrl+Shift+> and <") {
+                        t.size = px / l;
+                    }
+                    ui.toggle_value(&mut t.bold, egui::RichText::new("B").strong());
+                    ui.toggle_value(&mut t.italic, egui::RichText::new("I").italics());
+                    for (a, n) in [("left", "Left"), ("center", "Center"), ("right", "Right")] {
+                        if ui.selectable_label(t.align == a, n).clicked() {
+                            t.align = a;
+                        }
+                    }
+                    if (t.font.clone(), t.size, t.bold, t.italic, t.align) != before {
+                        if let Some(id) = cid {
+                            let (font, size, bold, italic, align) = (t.font.clone(), t.size, t.bold, t.italic, t.align);
+                            self.change_layer(&id, move |l| {
+                                l["text"]["font"] = json!(font);
+                                l["text"]["size"] = json!(size);
+                                l["text"]["bold"] = json!(bold);
+                                l["text"]["italic"] = json!(italic);
+                                l["text"]["align"] = json!(align);
+                            }, true);
+                        }
+                        self.rt.type_opts = t;
+                    }
+                    ui.label(widgets::faint("Click to type; click words to edit them"));
+                }
+                t if shape_kind(t).is_some() => {
+                    let o = &mut self.rt.shape_opts;
+                    let mut fill = !o.no_fill;
+                    ui.checkbox(&mut fill, "Fill");
+                    o.no_fill = !fill;
+                    ui.checkbox(&mut o.stroke_on, "Stroke");
+                    if o.stroke_on || t == "line" {
+                        let mut w = (o.stroke_w * l).round().max(1.0);
+                        if num_field(ui, "Width", &mut w, 1.0..=500.0, " px", "") {
+                            o.stroke_w = w / l;
+                        }
+                    }
+                    if t == "rect" {
+                        let mut r = (o.radius * l).round();
+                        if num_field(ui, "Corners", &mut r, 0.0..=2000.0, " px", "Round corners") {
+                            o.radius = r / l;
+                        }
+                    }
+                    if t == "polygonShape" {
+                        num_field(ui, "Sides", &mut o.sides, 3.0..=40.0, "", "");
+                        ui.checkbox(&mut o.star, "Star");
+                    }
+                    ui.label(widgets::faint("Foreground fills it, background strokes it; Shift for a square, Alt from the middle"));
                 }
                 "hand" | "zoom" => {
                     ui.label(widgets::faint("Click to zoom; drag to move around (Space does this with any tool)"));
@@ -2271,5 +2503,254 @@ impl Develop {
             out = Some((out.map(|o| o.0).unwrap_or(pts.to_vec()), true));
         }
         out
+    }
+}
+
+const HANDLES: [(i8, i8); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
+
+fn lerp3(a: f64, b: f64, t: i8) -> f64 {
+    match t {
+        -1 => a,
+        1 => b,
+        _ => (a + b) / 2.0,
+    }
+}
+
+impl Develop {
+    // --- type ---
+
+    fn type_down(&mut self, f: [f64; 2]) {
+        let (ow, oh) = (self.rt.ow, self.rt.oh);
+        let hit = self.layers().iter().rev().find(|l| {
+            rx::kind_of(l) == "text" && !rx::truthy(l, "hidden") && rx::layer_bounds(l, ow, oh).is_some_and(|b| f[0] * ow >= b[0] && f[0] * ow <= b[2] && f[1] * oh >= b[1] && f[1] * oh <= b[3])
+        });
+        if let Some(l) = hit {
+            let id = l["id"].as_str().unwrap_or("").to_string();
+            self.rt.active = Some(id.clone());
+            self.rt.typing = Some(id);
+            return;
+        }
+        let t = &self.rt.type_opts;
+        let l = self.rt.long();
+        let text = json!({
+            "text": "", "font": t.font, "size": t.size, "color": self.rt.fg, "bold": t.bold, "italic": t.italic, "underline": false,
+            "align": t.align, "tracking": 0, "leading": 1.2, "x": f[0], "y": f[1] - t.size * l * 0.6 / oh,
+        });
+        let layer = self.new_layer_value(Some("Text".into()), "text", json!({ "text": text }));
+        let id = layer["id"].as_str().unwrap_or("").to_string();
+        let active = self.rt.active.clone();
+        self.change(move |s| Self::put_layer(s, active.as_deref(), layer), false);
+        self.rt.active = Some(id.clone());
+        self.rt.edit_mask = false;
+        self.rt.typing = Some(id);
+    }
+
+    /// Done typing: an empty type layer goes, others are named after their words.
+    pub(super) fn finish_typing(&mut self) {
+        let Some(id) = self.rt.typing.take() else { return };
+        let Some(l) = self.layers().iter().find(|l| l["id"].as_str() == Some(&id)).cloned() else { return };
+        let words = l["text"]["text"].as_str().unwrap_or("").trim().to_string();
+        if words.is_empty() {
+            self.change(move |s| s.layers.retain(|x| x["id"].as_str() != Some(&id)), true);
+            self.rt.active = self.layers().last().and_then(|l| l["id"].as_str()).map(String::from);
+            return;
+        }
+        let name: String = words.lines().next().unwrap_or("").chars().take(30).collect();
+        self.change_layer(&id, move |l| l["name"] = json!(name), true);
+    }
+
+    fn type_box(&mut self, ui: &Ui, id: &str, to_screen: &dyn Fn(f64, f64) -> Pos2) {
+        let (ow, oh) = (self.rt.ow, self.rt.oh);
+        let Some(l) = self.layers().iter().find(|l| l["id"].as_str() == Some(id)).cloned() else {
+            self.rt.typing = None;
+            return;
+        };
+        let b = rx::layer_bounds(&l, ow, oh).unwrap_or([rx::n0(&l["text"], "x") * ow, rx::n0(&l["text"], "y") * oh, rx::n0(&l["text"], "x") * ow, rx::n0(&l["text"], "y") * oh]);
+        let (a, c) = (to_screen(b[0] / ow, b[1] / oh), to_screen(b[2] / ow, b[3] / oh));
+        ui.painter().rect_stroke(egui::Rect::from_two_pos(a, c), CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(160)), egui::StrokeKind::Middle);
+        let mut text = l["text"]["text"].as_str().unwrap_or("").to_string();
+        let mut done = false;
+        egui::Area::new(ui.scope_id().with("rt-type")).fixed_pos(egui::pos2(a.x.min(c.x), a.y.max(c.y) + 8.0)).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(1).desired_width(260.0).hint_text("Type here"));
+                    r.request_focus();
+                    if r.changed() {
+                        let t = text.clone();
+                        self.change_layer(id, move |l| l["text"]["text"] = json!(t), false);
+                    }
+                    if widgets::primary(ui, "Done").on_hover_text("Ctrl+Enter or Escape").clicked() {
+                        done = true;
+                    }
+                });
+            });
+        });
+        if ui.input(|i| i.key_pressed(Key::Escape) || (i.modifiers.command && i.key_pressed(Key::Enter))) {
+            done = true;
+        }
+        if done {
+            self.finish_typing();
+        }
+    }
+
+    // --- shapes ---
+
+    fn add_shape(&mut self, kind: &str, b: [f64; 4]) {
+        let o = &self.rt.shape_opts;
+        let shape = json!({
+            "kind": kind, "x0": b[0], "y0": b[1], "x1": b[2], "y1": b[3],
+            "fill": if o.no_fill { Value::Null } else { json!(self.rt.fg) },
+            "stroke": if o.stroke_on || kind == "line" { json!({ "color": self.rt.bg, "width": o.stroke_w }) } else { Value::Null },
+            "radius": o.radius, "sides": o.sides, "star": o.star, "weight": o.weight,
+        });
+        let label = match kind {
+            "rect" => "Rectangle",
+            "ellipse" => "Ellipse",
+            "triangle" => "Triangle",
+            "polygon" => "Polygon",
+            _ => "Line",
+        };
+        let name = rx::next_name(self.layers(), label);
+        let l = self.new_layer_value(Some(name), "shape", json!({ "shape": shape }));
+        self.insert_layer(l);
+    }
+
+    // --- free transform ---
+
+    /// Free Transform (Ctrl+T): the active layer, or the selection when there's no layer to move.
+    pub(super) fn start_transform(&mut self) {
+        let (ow, oh) = (self.rt.ow, self.rt.oh);
+        let cur = self.cur_layer().cloned().filter(|l| rx::kind_of(l) != "group");
+        if let Some(l) = cur {
+            if rx::truthy(&l["lock"], "position") || rx::truthy(&l["lock"], "all") {
+                self.rt.say(format!("{} is locked", l["name"].as_str().unwrap_or("This layer")));
+                return;
+            }
+            let mut flat = l.clone();
+            if let Some(o) = flat.as_object_mut() {
+                o.remove("tf");
+            }
+            let tf0 = rx::tf_of(&l["tf"]).unwrap_or(rx::IDENT);
+            let bx = rx::layer_bounds(&flat, ow, oh).unwrap_or([0.0, 0.0, ow, oh]);
+            self.rt.xform = Some(Xform { layer: true, id: l["id"].as_str().unwrap_or("").into(), bx, tf0, tf: tf0 });
+            return;
+        }
+        if let Some(sel) = &self.rt.selection {
+            let mut flat = sel.clone();
+            if let Some(o) = flat.as_object_mut() {
+                o.remove("tf");
+            }
+            let Some(b) = rx::selection_bounds(&flat, ow, oh) else { return };
+            let tf0 = rx::tf_of(&sel["tf"]).unwrap_or(rx::IDENT);
+            self.rt.xform = Some(Xform { layer: false, id: String::new(), bx: [b[0] * ow, b[1] * oh, b[2] * ow, b[3] * oh], tf0, tf: tf0 });
+            return;
+        }
+        self.rt.say("Pick a layer to transform");
+    }
+
+    fn set_xf(&mut self, tf: rx::Tf) {
+        let Some(x) = self.rt.xform.as_mut() else { return };
+        x.tf = tf;
+        let x = x.clone();
+        if x.layer {
+            self.change_layer(&x.id, move |l| l["tf"] = json!(tf), false);
+        } else if let Some(s) = self.rt.selection.as_mut() {
+            s["tf"] = json!(tf);
+        }
+    }
+
+    pub(super) fn commit_transform(&mut self) {
+        let Some(x) = self.rt.xform.take() else { return };
+        if x.layer {
+            let ident = rx::is_ident(&x.tf);
+            self.change_layer(&x.id, move |l| {
+                if ident {
+                    l.as_object_mut().map(|o| o.remove("tf"));
+                } else {
+                    l["tf"] = json!(x.tf);
+                }
+            }, true);
+        }
+    }
+
+    pub(super) fn cancel_transform(&mut self) {
+        let Some(x) = self.rt.xform.take() else { return };
+        if x.layer {
+            if let (Some(b), Some(o)) = (self.drag_start.take(), self.open.as_mut()) {
+                o.s = b;
+                self.dirty = true;
+            }
+        } else if let Some(s) = self.rt.selection.as_mut() {
+            s["tf"] = json!(x.tf0);
+        }
+    }
+
+    /// Turns or flips the active layer (or the selection) about its middle at once.
+    pub(super) fn quick_transform(&mut self, deg: f64, sx: f64, sy: f64) {
+        let (ow, oh) = (self.rt.ow, self.rt.oh);
+        self.start_transform();
+        let Some(x) = self.rt.xform.clone() else { return };
+        let m0 = rx::tf_px(&x.tf0, ow, oh);
+        let c = rx::tf_apply(&m0, (x.bx[0] + x.bx[2]) / 2.0, (x.bx[1] + x.bx[3]) / 2.0);
+        let tf = rx::tf_units(&rx::tf_mul(&rx::tf_about(c[0], c[1], sx, sy, deg), &m0), ow, oh);
+        self.set_xf(tf);
+        self.commit_transform();
+    }
+
+    fn xform_down(&mut self, at: Pos2, f: [f64; 2]) {
+        let (ow, oh) = (self.rt.ow, self.rt.oh);
+        let Some(x) = self.rt.xform.clone() else { return };
+        let m0 = rx::tf_px(&x.tf, ow, oh);
+        let k = self.rt.k.max(1e-6);
+        let [x0, y0, x1, y1] = x.bx;
+        let p = [f[0] * ow, f[1] * oh];
+        let near = HANDLES.iter().find(|(hx, hy)| {
+            let q = rx::tf_apply(&m0, lerp3(x0, x1, *hx), lerp3(y0, y1, *hy));
+            ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt() * k < 9.0
+        });
+        let local = rx::tf_apply(&rx::tf_inv(&m0), p[0], p[1]);
+        let inside = local[0] >= x0.min(x1) && local[0] <= x0.max(x1) && local[1] >= y0.min(y1) && local[1] <= y0.max(y1);
+        let h = match near {
+            Some((hx, hy)) => Handle::Side(*hx, *hy),
+            None if inside => Handle::Move,
+            None => Handle::Rotate,
+        };
+        let c = rx::tf_apply(&m0, (x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let _ = at;
+        self.rt.drag = Some(Drag::Xf { h, m0, p0: p, c });
+    }
+
+    fn xform_move(&mut self, h: Handle, m0: rx::Tf, p0: [f64; 2], c: [f64; 2], p: [f64; 2], m: egui::Modifiers) {
+        let (ow, oh) = (self.rt.ow, self.rt.oh);
+        let Some(x) = self.rt.xform.clone() else { return };
+        let tf = match h {
+            Handle::Move => rx::tf_mul(&[1.0, 0.0, p[0] - p0[0], 0.0, 1.0, p[1] - p0[1]], &m0),
+            Handle::Rotate => {
+                let mut deg = ((p[1] - c[1]).atan2(p[0] - c[0]) - (p0[1] - c[1]).atan2(p0[0] - c[0])).to_degrees();
+                if m.shift {
+                    deg = (deg / 15.0).round() * 15.0;
+                }
+                rx::tf_mul(&rx::tf_about(c[0], c[1], 1.0, 1.0, deg), &m0)
+            }
+            Handle::Side(hx, hy) => {
+                // About the opposite handle (or the middle, with Alt), in the box's own space.
+                let [x0, y0, x1, y1] = x.bx;
+                let l = rx::tf_apply(&rx::tf_inv(&m0), p[0], p[1]);
+                let hp = [lerp3(x0, x1, hx), lerp3(y0, y1, hy)];
+                let a = if m.alt { [(x0 + x1) / 2.0, (y0 + y1) / 2.0] } else { [lerp3(x0, x1, -hx), lerp3(y0, y1, -hy)] };
+                let d = |v: f64| if v.abs() < 1e-9 { 1.0 } else { v };
+                let mut sx = if hx != 0 { (l[0] - a[0]) / d(hp[0] - a[0]) } else { 1.0 };
+                let mut sy = if hy != 0 { (l[1] - a[1]) / d(hp[1] - a[1]) } else { 1.0 };
+                // Corners keep the proportions (Shift frees them), as in Photoshop.
+                if hx != 0 && hy != 0 && !m.shift {
+                    let s = if sx.abs() > sy.abs() { sx } else { sy };
+                    sx = s;
+                    sy = s;
+                }
+                let nz = |v: f64| if v == 0.0 { 0.001 } else { v };
+                rx::tf_mul(&m0, &rx::tf_about(a[0], a[1], nz(sx), nz(sy), 0.0))
+            }
+        };
+        self.set_xf(rx::tf_units(&tf, ow, oh));
     }
 }

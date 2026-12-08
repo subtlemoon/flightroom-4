@@ -671,6 +671,26 @@ mod shots {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         settle(&mut h);
         save(&mut h, "retouch-undo");
+        // A shape, then Free Transform turns it.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::D);
+        h.key_press(egui::Key::U);
+        drag_on(&mut h, &[(400.0, 600.0), (450.0, 640.0), (520.0, 690.0)], none);
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::T);
+        settle(&mut h);
+        save(&mut h, "retouch-transform");
+        drag_on(&mut h, &[(560.0, 600.0), (580.0, 640.0), (590.0, 690.0)], none);
+        h.key_press(egui::Key::Enter);
+        settle(&mut h);
+        // Words.
+        h.key_press(egui::Key::T);
+        drag_on(&mut h, &[(300.0, 250.0)], none);
+        h.event(egui::Event::Text("Flightroom 4".into()));
+        settle(&mut h);
+        save(&mut h, "retouch-type");
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+        save(&mut h, "retouch-done");
     }
 
     /// FR4_HOME=<empty dir> FR4_AI=<models> FR4_SHOOT=<folder with one subfolder of RAW files> FR4_SHOTS=<out dir>

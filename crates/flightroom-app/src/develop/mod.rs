@@ -192,6 +192,7 @@ impl Develop {
     }
 
     /// For the screenshots: an adjustment layer, as the Layers panel's button adds it.
+    #[cfg(test)]
     pub fn test_adjust(&mut self, t: &str) {
         self.test_add_adjustment(t);
     }
