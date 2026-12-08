@@ -84,6 +84,27 @@ crop tool on the photo, JPEG/HEIC/PSD files, export.
   `measures_a_folder` and `autorate_shots` (FR4_SHOOT, FR4_AI) and
   `flightroom-ai finds_people` (FR4_PIC).
 
+## Stage 5: Retouch and Photoshop files (preview)
+
+- Engine: `compose.rs` (3.x `compose.js`), `retouch.rs` (layers, brushes,
+  selections, adjustments, filters), `raster.rs` (text, shapes, placed pictures,
+  a Photoshop document's own layers as `psd:<layer>`). Parity cases `7451-rt-*`
+  and `export-7530-retouch`.
+- App: Retouch is a Develop mode (Ctrl+E, or Retouch in the sidebar):
+  `develop/retouch.rs` (tools, layers panel, masks), `develop/rtmenu.rs` (menu
+  bar, filters, Layer Style).
+- Pictures that aren't camera RAWs open through `Raw::picture`
+  (`flightroom-core/src/raw.rs`, linear through their colour profile).
+  A Photoshop file's layers are rebuilt in Retouch by `develop/psdlayers.rs`.
+- Retouch documents (4.0.0-preview.5): Photoshop files in Pictures\Flightroom
+  Retouch (`FR4_RETOUCH` overrides). `develop/psdsave.rs` makes them (new, a
+  copy of a picture, or of a developed photo) and writes Retouch's work into
+  them 2 s after the last change: `export::render_document` reads back each
+  layer's own pixels and mask as it's drawn, `flightroom-core/src/psdwrite.rs`
+  (3.x's) writes the file, Flightroom's own layers kept beside Photoshop's.
+- Headless checks: `retouch_shots` (FR4_SHOOT) and `psd_shots` (FR4_RETOUCH,
+  FR4_PICK_FILE: a Photoshop file to open).
+
 ## Proving it matches 3.x
 
 `crates/flightroom-engine/parity/record.mjs` runs 3.x's own renderer in

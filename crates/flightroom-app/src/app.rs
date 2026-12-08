@@ -345,7 +345,7 @@ impl App {
             card(ui, "AI", |ui| self.ai_card(ui));
             ui.add_space(12.0);
             card(ui, "About this preview", |ui| {
-                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling, Develop (RAW files) with masks and AI, and Retouch's layers and brushes. Looks, the rest of Retouch, PSD files and Export come next."));
+                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling, Develop (RAW files, JPEG, PNG, HEIC and Photoshop files) with masks and AI, and Retouch with its tools, layers, filters, layer styles and Photoshop documents. Looks, Export and Settings' last pieces come next."));
                 ui.add_space(4.0);
                 ui.label(widgets::dim("It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars in your sidecars."));
                 ui.add_space(4.0);
