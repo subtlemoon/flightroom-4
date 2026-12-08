@@ -5,6 +5,7 @@
 mod engine;
 mod grade;
 mod masking;
+mod retouch;
 pub use masking::ai_ring;
 pub mod panels;
 
@@ -132,6 +133,7 @@ pub struct Develop {
     /// Its download just finished: start it.
     denoise_wanted: bool,
     gr: grade::Grade,
+    rt: retouch::Rt,
 }
 
 impl Develop {
@@ -164,6 +166,7 @@ impl Develop {
             dn_run: None,
             denoise_wanted: false,
             gr: grade::Grade::default(),
+            rt: retouch::Rt::default(),
         }
     }
 
@@ -186,6 +189,22 @@ impl Develop {
     #[cfg(test)]
     pub fn test_denoise_state(&self) -> (bool, bool) {
         (self.dn_run.is_some(), self.open.as_ref().is_some_and(|o| o.denoised))
+    }
+
+    /// For the screenshots: an adjustment layer, as the Layers panel's button adds it.
+    pub fn test_adjust(&mut self, t: &str) {
+        self.test_add_adjustment(t);
+    }
+
+    pub fn retouch_on(&self) -> bool {
+        self.rt.on
+    }
+
+    pub fn set_retouch(&mut self, on: bool) {
+        self.rt.on = on;
+        if on {
+            self.mk.on = false;
+        }
     }
 
     pub fn has_photo(&self) -> bool {
@@ -287,11 +306,13 @@ impl Develop {
             match m {
                 Done::Saw { .. } | Done::GradeStep { .. } | Done::Graded { .. } | Done::GradeFailed { .. } => {}
                 Done::Graphics(name) => self.graphics = name,
+                Done::Picture { id, pic, want } => self.rt_picture(id, pic, want),
                 Done::Opened(o) => {
                     if self.loading.as_deref() != Some(o.id.as_str()) {
                         continue;
                     }
                     self.loading = None;
+                    self.rt.reset(&o.settings.layers);
                     let sidecar = self
                         .list
                         .iter()
@@ -473,7 +494,19 @@ impl Develop {
                     .stroke(Stroke::new(1.0, LINE)),
             )
             .show(ui, |ui| self.bar(ui));
-        if self.mk.on {
+        if let Some(t) = self.rt.toast.take() {
+            sh.say(t);
+        }
+        if self.rt.on {
+            egui::Panel::top("rt-opts")
+                .exact_size(44.0)
+                .frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(16, 0)).stroke(Stroke::new(1.0, LINE)))
+                .show(ui, |ui| self.rt_options(ui));
+            egui::Panel::left("rt-tools")
+                .exact_size(52.0)
+                .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+                .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.rt_tools(ui)));
+        } else if self.mk.on {
             egui::Panel::left("dev-masks")
                 .exact_size(260.0)
                 .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
@@ -483,7 +516,9 @@ impl Develop {
             .exact_size(PANEL)
             .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
             .show(ui, |ui| {
-                if self.mk.on {
+                if self.rt.on {
+                    self.rt_panel(ui);
+                } else if self.mk.on {
                     self.histogram_ui(ui);
                     self.mask_adjust(ui);
                 } else {
@@ -506,6 +541,17 @@ impl Develop {
         let ctx = ui.ctx().clone();
         let ev = ui.input(|i| i.events.clone());
         for e in ev {
+            if self.rt.on {
+                // Space: held, the hand; tapped, zoom.
+                if let egui::Event::Key { key: Key::Space, pressed, repeat: false, .. } = e {
+                    if pressed {
+                        self.rt.space = Some(false);
+                    } else if self.rt.space.take() == Some(false) {
+                        self.zoom = if self.zoom.is_some() { None } else { Some((0.5, 0.5)) };
+                    }
+                    continue;
+                }
+            }
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -515,11 +561,25 @@ impl Develop {
             else {
                 continue;
             };
+            if key == Key::E && modifiers.command {
+                self.rt.on = !self.rt.on;
+                if self.rt.on {
+                    self.mk.on = false;
+                }
+                continue;
+            }
+            if self.rt.on && !(modifiers.command && matches!(key, Key::Z | Key::Y)) {
+                self.rt_key(key, modifiers);
+                continue;
+            }
             match key {
                 Key::Z if modifiers.command && !modifiers.shift => self.step_undo(true),
                 Key::Z if modifiers.command && modifiers.shift => self.step_undo(false),
                 Key::Y if modifiers.command => self.step_undo(false),
-                Key::M if !modifiers.command && !modifiers.shift => self.mk.on = !self.mk.on,
+                Key::M if !modifiers.command && !modifiers.shift => {
+                    self.mk.on = !self.mk.on;
+                    self.rt.on = false;
+                }
                 Key::O if !modifiers.command => self.mk.overlay = !self.mk.overlay,
                 Key::Escape if self.mk.on => self.mk.on = false,
                 Key::Backslash => {
@@ -620,11 +680,20 @@ impl Develop {
                     self.zoom = if z == 1 { Some((0.5, 0.5)) } else { None };
                 }
                 if ui
+                    .selectable_label(self.rt.on, "Retouch")
+                    .on_hover_text("Retouch: Photoshop's tools and layers (Ctrl+E)")
+                    .clicked()
+                {
+                    self.rt.on = !self.rt.on;
+                    self.mk.on = false;
+                }
+                if ui
                     .selectable_label(self.mk.on, "Masks")
                     .on_hover_text("Masks (M)")
                     .clicked()
                 {
                     self.mk.on = !self.mk.on;
+                    self.rt.on = false;
                 }
                 ui.add_space(4.0);
                 if widgets::icon_toggle(ui, "compare", "Before and after (\\)", self.before)
@@ -713,9 +782,12 @@ impl Develop {
             let [x, y] = flightroom_engine::render::ap(&f2o, fx, fy);
             (x / ow, y / oh)
         };
-        let on_handle = self.open.as_ref().is_some_and(|o| o.problem.is_none())
-            && self.shown.is_some()
-            && self.handles(ui, &resp, ow / oh, &to_screen, &from_screen);
+        let ready = self.open.as_ref().is_some_and(|o| o.problem.is_none()) && self.shown.is_some();
+        let on_handle = if self.rt.on {
+            ready && self.rt_stage(ui, &resp, ow, oh, &to_screen, &from_screen)
+        } else {
+            ready && self.handles(ui, &resp, ow / oh, &to_screen, &from_screen)
+        };
         let Some(o) = &self.open else { return };
         // Zoom in where clicked; drag to move around.
         if resp.clicked() && !on_handle {
@@ -890,6 +962,9 @@ impl Develop {
                 egui::StrokeKind::Inside,
             );
             painter.galley(r.min + egui::vec2(12.0, 8.0), g, TEXT2);
+        }
+        if self.rt.on && !s.before {
+            self.rt_overlay(ui, rect, &to_screen, &from_screen);
         }
     }
 

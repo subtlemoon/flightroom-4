@@ -69,6 +69,14 @@ pub enum Job {
         base: Box<Settings>,
         r: Box<Recipe>,
     },
+    /// Retouch: the photo upright and uncropped (with its layers or without), for a tool that reads it.
+    Picture {
+        id: String,
+        s: Box<Settings>,
+        edge: u32,
+        layers: bool,
+        want: super::retouch::Want,
+    },
     /// AI Denoise finished (from its own thread).
     Denoised {
         id: String,
@@ -164,6 +172,12 @@ pub enum Done {
     GradeFailed {
         id: String,
         err: String,
+    },
+    /// Retouch's picture (RGBA, top row first), or None when it couldn't be drawn.
+    Picture {
+        id: String,
+        pic: Option<(u32, u32, Vec<u8>)>,
+        want: super::retouch::Want,
     },
 }
 
@@ -379,6 +393,22 @@ fn run(
                             let _ = done.send(Done::AiFailed { id, task, err });
                         }
                     }
+                }
+                Job::Picture { id, s, edge, layers, want } => {
+                    let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
+                        continue;
+                    };
+                    if let Some(src) = p.source(s.g("aiDenoise"), &dirs) {
+                        ren.set_source(src);
+                    }
+                    last_part = None;
+                    let mut f = (*s).clone();
+                    if !layers {
+                        f.layers.clear();
+                    }
+                    let pic = flat_with(&mut ren, p, &f, Some(edge), layers).ok();
+                    let _ = done.send(Done::Picture { id, pic, want });
+                    ctx.request_repaint();
                 }
                 Job::Look { id, s } => {
                     let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
@@ -619,10 +649,17 @@ const GRADE_EDGE: u32 = 480;
 /// or `edge` on the long side: what AI masks are worked out from and AI grade
 /// measures (develop.jsx renderFlat). RGBA, top row first.
 fn flat(ren: &mut Renderer, p: &Photo, s: &Settings, edge: Option<u32>) -> Result<(u32, u32, Vec<u8>), String> {
+    flat_with(ren, p, s, edge, false)
+}
+
+/// As `flat`, keeping the Retouch layers when asked.
+fn flat_with(ren: &mut Renderer, p: &Photo, s: &Settings, edge: Option<u32>, layers: bool) -> Result<(u32, u32, Vec<u8>), String> {
     let mut f = s.clone();
     f.crop = None;
     f.masks.clear();
-    f.layers.clear();
+    if !layers {
+        f.layers.clear();
+    }
     for k in TRANSFORM {
         let d = flightroom_engine::params::sliders()
             .iter()

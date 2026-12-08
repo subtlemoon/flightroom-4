@@ -168,20 +168,25 @@ impl App {
                 let go = |ui: &mut Ui, icon: &str, label: &str, t: Tab, this: &mut Self| {
                     let on =
                         t != Tab::Develop || this.develop.has_photo() || this.cull.has_photos();
-                    let r = widgets::nav_item(ui, icon, label, this.tab == t, on, None);
+                    // Retouch is Develop in another mode.
+                    let retouch = label == "Retouch";
+                    let here = this.tab == t && (t != Tab::Develop || this.develop.retouch_on() == retouch);
+                    let r = widgets::nav_item(ui, icon, label, here, on, None);
                     if !on {
                         r.on_hover_text(
                             "Open a folder in Culling or pick a photo in the Library first (D)",
                         );
                     } else if r.clicked() {
+                        if t == Tab::Develop {
+                            this.develop.set_retouch(retouch);
+                        }
                         this.switch(t);
                     }
                 };
                 go(ui, "library", "Library", Tab::Library, self);
                 go(ui, "photo", "Culling", Tab::Cull, self);
                 go(ui, "develop", "Develop", Tab::Develop, self);
-                widgets::nav_item(ui, "heal", "Retouch", false, false, Some("soon"))
-                    .on_hover_text("Retouch comes in a later 4.0 preview.");
+                go(ui, "heal", "Retouch", Tab::Develop, self);
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.label(widgets::faint(format!(
                         "Preview {}",
@@ -338,7 +343,7 @@ impl App {
             card(ui, "AI", |ui| self.ai_card(ui));
             ui.add_space(12.0);
             card(ui, "About this preview", |ui| {
-                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling and Develop (RAW files) with masks and AI. Looks, Retouch and Export come next."));
+                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling, Develop (RAW files) with masks and AI, and Retouch's layers and brushes. Looks, the rest of Retouch, PSD files and Export come next."));
                 ui.add_space(4.0);
                 ui.label(widgets::dim("It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars in your sidecars."));
                 ui.add_space(4.0);
@@ -606,6 +611,66 @@ mod shots {
         h.state_mut().switch(Tab::Settings);
         settle(&mut h);
         save(&mut h, "settings");
+    }
+
+    fn drag_on(h: &mut egui_kittest::Harness<'_, App>, pts: &[(f32, f32)], m: egui::Modifiers) {
+        let at = |&(x, y): &(f32, f32)| egui::pos2(x, y);
+        h.event(egui::Event::ModifiersChanged(m));
+        h.event(egui::Event::PointerMoved(at(&pts[0])));
+        h.step();
+        h.event(egui::Event::PointerButton { pos: at(&pts[0]), button: egui::PointerButton::Primary, pressed: true, modifiers: m });
+        h.step();
+        for p in &pts[1..] {
+            h.event(egui::Event::PointerMoved(at(p)));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton { pos: at(pts.last().unwrap()), button: egui::PointerButton::Primary, pressed: false, modifiers: m });
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.step();
+    }
+
+    /// Retouch: FR4_HOME FR4_SHOOT (a folder with one subfolder of photos) FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn retouch_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        let first = std::fs::read_dir(&shoot).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+        {
+            let app = h.state_mut();
+            app.tab = Tab::Cull;
+            app.cull.open(&mut app.sh, &first.to_string_lossy(), None);
+        }
+        settle(&mut h);
+        h.key_press(egui::Key::D);
+        for _ in 0..6 {
+            settle(&mut h);
+        }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+        settle(&mut h);
+        save(&mut h, "retouch");
+        // A brush stroke (B), then a marquee (M) and a Hue/Saturation layer through it.
+        h.key_press(egui::Key::B);
+        let none = egui::Modifiers::NONE;
+        let stroke: Vec<(f32, f32)> = (0..30).map(|i| (560.0 + i as f32 * 8.0, 380.0 + (i as f32 * 0.4).sin() * 30.0)).collect();
+        drag_on(&mut h, &stroke, none);
+        settle(&mut h);
+        save(&mut h, "retouch-brush");
+        h.key_press(egui::Key::M);
+        drag_on(&mut h, &[(620.0, 450.0), (700.0, 500.0), (780.0, 560.0)], none);
+        settle(&mut h);
+        h.state_mut().develop.test_adjust("hsl");
+        settle(&mut h);
+        save(&mut h, "retouch-adjust");
+        // Clone: Alt+click the source, then paint.
+        h.key_press(egui::Key::S);
+        drag_on(&mut h, &[(500.0, 300.0)], egui::Modifiers::ALT);
+        drag_on(&mut h, &[(700.0, 300.0), (720.0, 305.0), (740.0, 310.0), (760.0, 315.0)], none);
+        settle(&mut h);
+        save(&mut h, "retouch-clone");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        settle(&mut h);
+        save(&mut h, "retouch-undo");
     }
 
     /// FR4_HOME=<empty dir> FR4_AI=<models> FR4_SHOOT=<folder with one subfolder of RAW files> FR4_SHOTS=<out dir>

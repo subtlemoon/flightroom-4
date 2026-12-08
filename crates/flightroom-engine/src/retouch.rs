@@ -1160,6 +1160,357 @@ pub fn filter_reach(f: &Value) -> f64 {
     }
 }
 
+// --- editing (retouch.js newLayer/nextName/toLayer, selection.js inSelection,
+// moveSelection, selectionOutline): what Retouch's tools need ---------------------
+
+/// Layers painted on directly (others are painted through their mask).
+pub fn paintable(kind: &str) -> bool {
+    matches!(kind, "pixel" | "photo" | "stamp" | "image")
+}
+
+/// "Name n" with the next free n among the layers.
+pub fn next_name(layers: &[Value], base: &str) -> String {
+    let pre = format!("{base} ");
+    let n = layers
+        .iter()
+        .filter_map(|l| l["name"].as_str()?.strip_prefix(&pre)?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("{base} {}", n + 1)
+}
+
+/// A new layer as retouch.js newLayer makes it; `extra`'s keys are added.
+pub fn new_layer(layers: &[Value], id: String, name: Option<String>, kind: &str, extra: Value) -> Value {
+    let mut l = json!({
+        "id": id,
+        "name": name.unwrap_or_else(|| next_name(layers, "Layer")),
+        "kind": kind, "hidden": false, "opacity": 100, "fill": 100,
+        "blend": if kind == "group" { "pass" } else { "normal" },
+        "ops": [],
+    });
+    if let (Some(o), Value::Object(e)) = (l.as_object_mut(), extra) {
+        o.extend(e);
+    }
+    l
+}
+
+/// Layers in a group (any depth).
+pub fn in_group<'a>(layers: &'a [Value], group: &str) -> Vec<&'a Value> {
+    let mut ids: Vec<String> = vec![group.to_string()];
+    loop {
+        let more: Vec<String> = layers
+            .iter()
+            .filter(|l| l["parent"].as_str().is_some_and(|p| ids.iter().any(|i| i == p)))
+            .filter_map(|l| l["id"].as_str().map(String::from))
+            .filter(|id| !ids.contains(id))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        ids.extend(more);
+    }
+    layers.iter().filter(|l| l["id"].as_str().is_some_and(|i| i != group && ids.iter().any(|x| x == i))).collect()
+}
+
+pub fn tf_mul(a: &Tf, b: &Tf) -> Tf {
+    [
+        a[0] * b[0] + a[1] * b[3],
+        a[0] * b[1] + a[1] * b[4],
+        a[0] * b[2] + a[1] * b[5] + a[2],
+        a[3] * b[0] + a[4] * b[3],
+        a[3] * b[1] + a[4] * b[4],
+        a[3] * b[2] + a[4] * b[5] + a[5],
+    ]
+}
+/// Oriented px back to long-edge units (as layers keep them).
+pub fn tf_units(m: &Tf, ow: f64, oh: f64) -> Tf {
+    let l = ow.max(oh);
+    [m[0], m[1], m[2] / l, m[3], m[4], m[5] / l]
+}
+/// Scale (sx, sy) and turn (degrees) about (cx, cy).
+pub fn tf_about(cx: f64, cy: f64, sx: f64, sy: f64, deg: f64) -> Tf {
+    let (s, c) = deg.to_radians().sin_cos();
+    let lin = [c * sx, -s * sy, 0.0, s * sx, c * sy, 0.0];
+    let [px, py] = tf_apply(&lin, cx, cy);
+    [lin[0], lin[1], cx - px, lin[3], lin[4], cy - py]
+}
+
+/// A point on the photo (fractions) in a layer's own coordinates (before its transform).
+pub fn to_layer(l: &Value, x: f64, y: f64, ow: f64, oh: f64) -> [f64; 2] {
+    match tf_of(&l["tf"]) {
+        None => [x, y],
+        Some(tf) => {
+            let [lx, ly] = tf_apply(&tf_inv(&tf_px(&tf, ow, oh)), x * ow, y * oh);
+            [lx / ow, ly / oh]
+        }
+    }
+}
+
+fn dist_to_seg(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 { (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt()
+}
+
+/// Whether a point (fractions) is in the selection (its hard edge).
+pub fn in_selection(sel: &Value, mut x: f64, mut y: f64, ow: f64, oh: f64) -> bool {
+    if let Some(tf) = tf_of(&sel["tf"]) {
+        let [lx, ly] = tf_apply(&tf_inv(&tf_px(&tf, ow, oh)), x * ow, y * oh);
+        x = lx / ow;
+        y = ly / oh;
+    }
+    let mut inside = false;
+    for (i, sh) in shapes(sel).iter().enumerate() {
+        let (x0, x1, y0, y1) = (n0(sh, "x0"), n0(sh, "x1"), n0(sh, "y0"), n0(sh, "y1"));
+        let hit = match st(sh, "kind") {
+            "rect" => x >= x0.min(x1) && x <= x0.max(x1) && y >= y0.min(y1) && y <= y0.max(y1),
+            "ellipse" => {
+                let (rx, ry) = ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0);
+                rx > 0.0 && ry > 0.0 && ((x - (x0 + x1) / 2.0) / rx).powi(2) + ((y - (y0 + y1) / 2.0) / ry).powi(2) <= 1.0
+            }
+            "bitmap" => {
+                let (u, v) = ((x - x0) / (x1 - x0), (y - y0) / (y1 - y0));
+                (0.0..1.0).contains(&u) && (0.0..1.0).contains(&v) && {
+                    let a = selection_alpha(&json!({ "shapes": [sh], "invert": false, "feather": 0 }), 64.max((ow / 8.0) as u32), 64.max((oh / 8.0) as u32), ow, oh);
+                    let (w, h) = (64.max((ow / 8.0) as u32) as f64, 64.max((oh / 8.0) as u32) as f64);
+                    a[((y * h).floor().clamp(0.0, h - 1.0) * w + (x * w).floor().clamp(0.0, w - 1.0)) as usize] >= 128
+                }
+            }
+            "stroke" => {
+                let r = n0(sh, "size") * ow.max(oh);
+                let p = pts(sh);
+                p.iter().enumerate().any(|(j, a)| {
+                    let b = p.get(j + 1).unwrap_or(a);
+                    dist_to_seg(x * ow, y * oh, a[0] * ow, a[1] * oh, b[0] * ow, b[1] * oh) <= r
+                })
+            }
+            _ => {
+                let p = pts(sh);
+                let mut hit = false;
+                let mut b = p.len().wrapping_sub(1);
+                for a in 0..p.len() {
+                    let ([xa, ya], [xb, yb]) = (p[a], p[b]);
+                    if (ya > y) != (yb > y) && x < (xb - xa) * (y - ya) / (yb - ya) + xa {
+                        hit = !hit;
+                    }
+                    b = a;
+                }
+                hit
+            }
+        };
+        let mode = st(sh, "mode");
+        inside = if i == 0 || mode == "add" {
+            inside || hit
+        } else if mode == "sub" {
+            inside && !hit
+        } else {
+            inside && hit
+        };
+    }
+    if truthy(sel, "invert") {
+        !inside
+    } else {
+        inside
+    }
+}
+
+/// The selection moved by dx, dy (fractions).
+pub fn move_selection(sel: &Value, dx: f64, dy: f64, ow: f64, oh: f64) -> Value {
+    let l = ow.max(oh);
+    let m = tf_mul(&[1.0, 0.0, dx * ow / l, 0.0, 1.0, dy * oh / l], &tf_of(&sel["tf"]).unwrap_or(IDENT));
+    let mut s = sel.clone();
+    s["tf"] = json!(m);
+    s
+}
+
+/// The selection's outline as lines of fractions: exact for rectangles,
+/// ellipses and lassos; traced from a picture of it otherwise (segments).
+pub fn selection_outline(sel: &Value, ow: f64, oh: f64) -> Vec<Vec<[f64; 2]>> {
+    let m = tf_of(&sel["tf"]).map(|t| tf_px(&t, ow, oh));
+    let tf = |p: Vec<[f64; 2]>| -> Vec<[f64; 2]> {
+        match &m {
+            Some(m) => p.into_iter().map(|[x, y]| { let q = tf_apply(m, x * ow, y * oh); [q[0] / ow, q[1] / oh] }).collect(),
+            None => p,
+        }
+    };
+    let sh = shapes(sel);
+    let vector = sh.iter().all(|s| matches!(st(s, "kind"), "rect" | "ellipse" | "poly"));
+    if vector && !truthy(sel, "invert") && sh.iter().all(|s| st(s, "mode") == "add" || sh.len() == 1) {
+        return sh
+            .iter()
+            .map(|s| {
+                let (x0, x1, y0, y1) = (n0(s, "x0"), n0(s, "x1"), n0(s, "y0"), n0(s, "y1"));
+                tf(match st(s, "kind") {
+                    "poly" => {
+                        let mut p = pts(s);
+                        if let Some(f) = p.first().copied() {
+                            p.push(f);
+                        }
+                        p
+                    }
+                    "rect" => vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]],
+                    _ => (0..=64)
+                        .map(|i| {
+                            let a = i as f64 / 64.0 * std::f64::consts::TAU;
+                            [(x0 + x1) / 2.0 + a.cos() * (x1 - x0).abs() / 2.0, (y0 + y1) / 2.0 + a.sin() * (y1 - y0).abs() / 2.0]
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+    }
+    // Traced: the edges between pixels in and out.
+    let k = 768.0 / ow.max(oh);
+    let (w, h) = ((ow * k).round().max(8.0) as usize, (oh * k).round().max(8.0) as usize);
+    let mut flat = sel.clone();
+    flat["feather"] = json!(0);
+    let a = selection_alpha(&flat, w as u32, h as u32, ow, oh);
+    let at = |x: isize, y: isize| x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && a[y as usize * w + x as usize] >= 128;
+    let mut out = Vec::new();
+    for y in 0..=h as isize {
+        for x in 0..=w as isize {
+            let here = at(x, y);
+            if here != at(x - 1, y) {
+                out.push(vec![[x as f64 / w as f64, y as f64 / h as f64], [x as f64 / w as f64, (y + 1) as f64 / h as f64]]);
+            }
+            if here != at(x, y - 1) {
+                out.push(vec![[x as f64 / w as f64, y as f64 / h as f64], [(x + 1) as f64 / w as f64, y as f64 / h as f64]]);
+            }
+        }
+    }
+    out
+}
+
+/// Combines a new selection with the current one: "new", "add", "sub", "and".
+pub fn combine_selection(cur: Option<&Value>, next: Value, mode: &str, ow: f64, oh: f64) -> Option<Value> {
+    let Some(cur) = cur.filter(|_| mode != "new") else {
+        return (mode != "sub").then_some(next);
+    };
+    let mixed = cur["tf"].is_array() || truthy(cur, "invert") || next["tf"].is_array() || truthy(&next, "invert") || n0(cur, "feather") != n0(&next, "feather");
+    if mixed {
+        // Worked out as a picture.
+        let k = 2048.0 / ow.max(oh);
+        let (w, h) = ((ow * k).round().max(8.0) as u32, (oh * k).round().max(8.0) as u32);
+        let (a, b) = (selection_alpha(cur, w, h, ow, oh), selection_alpha(&next, w, h, ow, oh));
+        let v: Vec<u8> = a
+            .iter()
+            .zip(&b)
+            .map(|(&x, &y)| match mode {
+                "add" => x.max(y),
+                "sub" => x.min(255 - y),
+                _ => x.min(y),
+            })
+            .collect();
+        return bitmap_selection(&v, w, h);
+    }
+    let mut s = cur.clone();
+    let mut add: Vec<Value> = shapes(&next).to_vec();
+    if let Some(f) = add.first_mut() {
+        f["mode"] = json!(mode);
+    }
+    if let Some(a) = s["shapes"].as_array_mut() {
+        a.extend(add);
+    }
+    Some(s)
+}
+
+/// A selection made of one picture (W x H coverage over the photo), cropped to what's in it.
+pub fn bitmap_selection(v: &[u8], w: u32, h: u32) -> Option<Value> {
+    let (wu, hu) = (w as usize, h as usize);
+    let (mut x0, mut y0, mut x1, mut y1) = (wu, hu, 0usize, 0usize);
+    for y in 0..hu {
+        for x in 0..wu {
+            if v[y * wu + x] > 0 {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x0 > x1 {
+        return None;
+    }
+    let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
+    let mut out = Vec::with_capacity(cw * ch);
+    for y in y0..=y1 {
+        out.extend_from_slice(&v[y * wu + x0..y * wu + x1 + 1]);
+    }
+    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
+    std::io::Write::write_all(&mut enc, &out).ok()?;
+    let data = base64::engine::general_purpose::STANDARD.encode(enc.finish().ok()?);
+    let (fx, fy) = (1.0 / w as f64, 1.0 / h as f64);
+    Some(json!({ "shapes": [{
+        "mode": "add", "kind": "bitmap", "w": cw, "h": ch, "data": data,
+        "x0": x0 as f64 * fx, "y0": y0 as f64 * fy, "x1": (x1 + 1) as f64 * fx, "y1": (y1 + 1) as f64 * fy,
+    }], "invert": false, "feather": 0 }))
+}
+
+/// Where a spot heal copies from (retouch.js findSpotSource): the nearby patch
+/// whose surroundings best match the spot's own. `rgba`: the upright, uncropped
+/// photo, w x h, top row first. Returns the offset as fractions.
+pub fn find_spot_source(op: &Value, rgba: &[u8], w: u32, h: u32) -> (f64, f64) {
+    let mut o = op.clone();
+    o["t"] = json!("heal");
+    let (wf, hf) = (w as f64, h as f64);
+    let Some([bx0, by0, bx1, by1]) = op_bounds(&o, wf, hf) else {
+        return (0.02, 0.0);
+    };
+    let (cx, cy) = ((bx0 + bx1) / 2.0, (by0 + by1) / 2.0);
+    let rad = ((bx1 - bx0).max(by1 - by0) / 2.0).max(2.0);
+    let px = |x: f64, y: f64| -> Option<[f64; 3]> {
+        let (xi, yi) = (x.round(), y.round());
+        if xi < 0.0 || yi < 0.0 || xi >= wf || yi >= hf {
+            return None;
+        }
+        let i = (yi as usize * w as usize + xi as usize) * 4;
+        Some([rgba[i] as f64, rgba[i + 1] as f64, rgba[i + 2] as f64])
+    };
+    let mut ring = Vec::new();
+    let mut inner = Vec::new();
+    for k in 0..32 {
+        let a = k as f64 / 32.0 * std::f64::consts::TAU;
+        ring.push([a.cos() * rad * 1.3, a.sin() * rad * 1.3]);
+        if k % 2 == 0 {
+            inner.push([a.cos() * rad * 0.6, a.sin() * rad * 0.6]);
+        }
+    }
+    let ring_at: Vec<_> = ring.iter().map(|[dx, dy]| px(cx + dx, cy + dy)).collect();
+    let mut best: Option<(f64, f64, f64)> = None;
+    for dist in [2.2, 3.0, 4.2] {
+        for k in 0..16 {
+            let a = k as f64 / 16.0 * std::f64::consts::TAU;
+            let (ox, oy) = (a.cos() * rad * dist, a.sin() * rad * dist);
+            let (mut score, mut n, mut bad) = (0.0, 0, false);
+            for (i, [dx, dy]) in ring.iter().enumerate() {
+                let Some(s) = px(cx + ox + dx, cy + oy + dy) else {
+                    bad = true;
+                    break;
+                };
+                let Some(d) = ring_at[i] else { continue };
+                score += (d[0] - s[0]).powi(2) + (d[1] - s[1]).powi(2) + (d[2] - s[2]).powi(2);
+                n += 1;
+            }
+            if bad || n == 0 {
+                continue;
+            }
+            let vals: Vec<[f64; 3]> = inner.iter().filter_map(|[dx, dy]| px(cx + ox + dx, cy + oy + dy)).collect();
+            let nv = vals.len().max(1) as f64;
+            let mean = vals.iter().map(|v| v[0] + v[1] + v[2]).sum::<f64>() / (nv * 3.0);
+            let busy = vals.iter().map(|v| ((v[0] + v[1] + v[2]) / 3.0 - mean).powi(2)).sum::<f64>() / nv;
+            let score = score / n as f64 + busy * 0.5 + dist * 20.0;
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, ox, oy));
+            }
+        }
+    }
+    match best {
+        Some((_, ox, oy)) => (ox / wf, oy / hf),
+        None => (rad * 2.5 / wf, 0.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
