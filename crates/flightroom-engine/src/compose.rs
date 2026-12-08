@@ -139,8 +139,22 @@ impl Ctx {
 /// `op`: the op (or layer) it's drawn for, which may have a sharper part of the photo of its own.
 pub type Base<'b, 'g> = dyn FnMut(&mut Renderer<'g>, &Target, Option<Mat>, Option<&str>) + 'b;
 
+/// Saving a document (3.x psdsave.js): each wanted layer's own pixels and mask,
+/// and the masks of wanted groups, read back as they're drawn.
+#[derive(Default)]
+pub struct Capture {
+    /// layer id -> slot
+    pub px: std::collections::HashMap<String, usize>,
+    pub mask: std::collections::HashMap<String, usize>,
+    /// Groups whose masks are wanted (drawn on their own).
+    pub groups: Vec<Value>,
+    /// (a mask?, slot, RGBA of the whole target, bottom row first)
+    pub got: Vec<(bool, usize, Vec<u8>)>,
+}
+
 #[derive(Default)]
 pub struct Composer {
+    pub capture: Option<Capture>,
     sets: Vec<Set>,
     sels: Vec<(String, Tex)>,
     luts: Vec<(String, Tex)>,
@@ -198,6 +212,19 @@ impl Composer {
             }
             let last = li == layers.len() - 1;
             self.finish(r, layer, &mut t, &ctx, &lc, if last { Some(target) } else { None }, last, layers.get(li + 1));
+        }
+        // Saving a document: the masks of groups (drawn on their own).
+        let groups = self.capture.as_ref().map(|c| c.groups.clone()).unwrap_or_default();
+        for g in &groups {
+            let m = &g["mask"];
+            let v = num(m, "base", 1.0);
+            gpu.set_scissor(None);
+            gpu.clear(t.t(gpu, GMASK), [v, v, v, 1.0]);
+            let lc = layer_ctx(&ctx, &Value::Null);
+            for op in ops(m) {
+                self.draw_op(r, base, op, &mut t, &lc, GMASK);
+            }
+            self.take(gpu, &t, GMASK, g, true);
         }
         gpu.set_scissor(None);
         self.put_set(t);
@@ -375,6 +402,7 @@ impl Composer {
         for op in ops(m) {
             self.draw_op(r, base, op, t, lc, MASK);
         }
+        self.take(gpu, t, MASK, layer, true);
         // The masks of the groups it's in, multiplied in.
         for g in layer["groupMasks"].as_array().map_or(&[][..], |a| a.as_slice()) {
             let gv = num(g, "base", 1.0);
@@ -386,6 +414,16 @@ impl Composer {
             r.draw("maskMul", t.t(gpu, MASK), &vec![("uTex", tx(t.t(gpu, GMASK)))]);
             gpu.set_blend(None);
         }
+    }
+
+    /// Saving a document: a layer's pixels or mask, read back when wanted.
+    fn take(&mut self, gpu: &Gpu, t: &Set, buf: usize, layer: &Value, mask: bool) {
+        let Some(c) = self.capture.as_mut() else { return };
+        let id = layer["id"].as_str().unwrap_or("");
+        let Some(&slot) = (if mask { c.mask.get(id) } else { c.px.get(id) }) else { return };
+        let tg = t.t(gpu, buf);
+        let px = gpu.read_u8(tg, 0, 0, tg.w, tg.h);
+        c.got.push((mask, slot, px));
     }
 
     fn tex_of<'a>(&self, gpu: &Gpu, t: &'a Set, b: Buf) -> &'a Tex {
@@ -404,6 +442,14 @@ impl Composer {
             if on(fl) {
                 self.filter(r, fl, t, ctx);
             }
+        }
+        // Saving a document: each layer's own pixels; a hidden layer is drawn for them, but not shown.
+        self.take(gpu, t, LAYER, layer, false);
+        if truthy(layer, "_ghost") {
+            if last {
+                gpu.blit(self.acc(gpu, t), target.unwrap(), false);
+            }
+            return;
         }
         let mask = &layer["mask"];
         let masked = mask.is_object() && !truthy(mask, "off");

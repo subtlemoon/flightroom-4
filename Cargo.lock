@@ -1743,6 +1743,7 @@ dependencies = [
  "flightroom-ai",
  "flightroom-core",
  "flightroom-engine",
+ "image",
  "rayon",
  "rfd",
  "serde",

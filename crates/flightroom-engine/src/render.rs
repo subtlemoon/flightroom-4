@@ -349,6 +349,9 @@ pub struct Source {
 pub struct Renderer<'g> {
     pub(crate) gpu: &'g Gpu,
     composer: Option<Box<crate::compose::Composer>>,
+    /// Saving a document: the layers drawn (hidden ones too, psdsave.js saveDrawList) and what's read back.
+    pub save_list: Option<Vec<serde_json::Value>>,
+    pub capture: Option<crate::compose::Capture>,
     pub log: Option<RefCell<Vec<Logged>>>,
     curve_tex: Tex,
     hue_tex: Tex,
@@ -411,6 +414,8 @@ impl<'g> Renderer<'g> {
         let mut r = Renderer {
             gpu,
             composer: None,
+            save_list: None,
+            capture: None,
             op_hi: HashMap::new(),
             curve_tex: gpu.tex(Fmt::Rgba16f, 1, 1, None),
             hue_tex: gpu.tex(Fmt::Rgba16f, 1, 1, None),
@@ -876,7 +881,7 @@ impl<'g> Renderer<'g> {
         self.measure(s);
         let out2ori = mm(&geo.frame_to_oriented(frame), out2frame);
         // Retouch layers on top (compose.rs).
-        let layers = crate::retouch::render_layers(&s.layers, None);
+        let layers = self.save_list.clone().unwrap_or_else(|| crate::retouch::render_layers(&s.layers, None));
         if layers.is_empty() {
             self.draw_photo(info, s, geo, frame, out2frame, &out2ori, target);
             return Ok(());
@@ -897,7 +902,9 @@ impl<'g> Renderer<'g> {
                 r.mask_view = view;
             }
         };
+        comp.capture = self.capture.take();
         comp.render(self, &mut base, &layers, geo, &out2ori, target);
+        self.capture = comp.capture.take();
         self.composer = Some(comp);
         Ok(())
     }

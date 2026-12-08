@@ -554,7 +554,24 @@ impl Develop {
         let has_layer = self.cur_layer_pub().is_some();
         let has_sel = self.rt.selection.is_some();
         let cur_id = self.rt.active.clone().unwrap_or_default();
+        let is_doc = self.open.as_ref().is_some_and(|o| o.document);
         egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                use super::psdsave::FileCmd;
+                if ui.button("New document…").clicked() {
+                    self.docs.cmd = Some(FileCmd::New);
+                }
+                if ui.button("Open a picture or Photoshop file…").clicked() {
+                    self.docs.cmd = Some(FileCmd::Open);
+                }
+                if ui.add_enabled(!is_doc && self.open.is_some(), egui::Button::new("Make a Retouch document of this photo")).on_hover_text("Retouch saves its work into a copy, as a Photoshop file. The original is never changed.").clicked() {
+                    self.docs.cmd = Some(FileCmd::Copy);
+                }
+                ui.separator();
+                if ui.button("Your Retouch documents").clicked() {
+                    self.docs.cmd = Some(FileCmd::Documents);
+                }
+            });
             ui.menu_button("Edit", |ui| {
                 if ui.button("Undo    Ctrl+Z").clicked() {
                     self.step_undo(true);

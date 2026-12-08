@@ -5,6 +5,8 @@
 mod engine;
 mod grade;
 mod masking;
+mod psdlayers;
+pub mod psdsave;
 mod retouch;
 mod rtmenu;
 pub use masking::ai_ring;
@@ -86,6 +88,8 @@ struct Open {
     raw_file: bool,
     sensor: [f64; 2],
     orientation: u32,
+    /// One of Retouch's documents: its work is saved into the Photoshop file.
+    document: bool,
 }
 
 struct Shown {
@@ -126,6 +130,10 @@ pub struct Develop {
     /// The settings at the start of a drag (one undo step for the whole drag).
     drag_start: Option<Settings>,
     save_at: Option<Instant>,
+    /// A Retouch document has changes to write (since).
+    doc_at: Option<Instant>,
+    doc_saving: bool,
+    docs: psdsave::Docs,
     hist: Box<[[u32; 256]; 3]>,
     scroll_strip: bool,
     mk: masking::Masking,
@@ -161,6 +169,9 @@ impl Develop {
             redo: Vec::new(),
             drag_start: None,
             save_at: None,
+            doc_at: None,
+            doc_saving: false,
+            docs: Default::default(),
             hist: Box::new([[0; 256]; 3]),
             scroll_strip: true,
             mk: masking::Masking::new(ai),
@@ -252,12 +263,6 @@ impl Develop {
             .raw
             .clone()
             .unwrap_or_else(|| library::photo_file(&p.id).to_string());
-        if !flightroom_core::photolib::RAW_EXTS
-            .contains(&flightroom_core::photolib::ext_of(&file).as_str())
-        {
-            self.error = Some("4.0 develops RAW files for now. JPEG, HEIC and the rest come later: 3.x develops them.".into());
-            return;
-        }
         let sidecar = library::read_sidecar(Path::new(&p.sidecar)).ok().flatten();
         self.loading = Some(p.id.clone());
         self.engine(ctx).send(Job::Open {
@@ -284,8 +289,15 @@ impl Develop {
         }
     }
 
-    /// Writes a pending save now (moving to another photo, leaving Develop).
+    /// Writes a pending save now (moving to another photo, leaving Develop); a
+    /// Retouch document is written into at once too.
     pub fn flush(&mut self, sh: &mut Shared) {
+        self.flush_soon(sh);
+        self.save_doc_now();
+    }
+
+    /// Writes a pending sidecar save; a Retouch document is written into a little later.
+    fn flush_soon(&mut self, sh: &mut Shared) {
         if self.save_at.take().is_some() {
             if let Some(o) = &self.open {
                 if o.problem.is_none() {
@@ -293,7 +305,23 @@ impl Develop {
                     if let Some(p) = self.list.iter_mut().find(|p| p.id == o.id) {
                         p.developed = true;
                     }
+                    if o.document {
+                        self.doc_at = Some(Instant::now());
+                    }
                 }
+            }
+        }
+    }
+
+    /// Writes the open Retouch document now, when it has changes waiting.
+    fn save_doc_now(&mut self) {
+        if self.doc_at.take().is_none() {
+            return;
+        }
+        if let (Some(o), Some(e)) = (&self.open, &self.engine) {
+            if o.document {
+                e.send(Job::SaveDoc { id: o.id.clone(), s: Box::new(o.s.clone()) });
+                self.doc_saving = true;
             }
         }
     }
@@ -309,11 +337,37 @@ impl Develop {
                 Done::Saw { .. } | Done::GradeStep { .. } | Done::Graded { .. } | Done::GradeFailed { .. } => {}
                 Done::Graphics(name) => self.graphics = name,
                 Done::Picture { id, pic, want } => self.rt_picture(id, pic, want),
+                Done::SavedDoc { id, err } => {
+                    self.doc_saving = false;
+                    if let Some(e) = err {
+                        let name = self.list.iter().find(|p| p.id == id).map_or(id.clone(), |p| p.name.clone());
+                        sh.say(format!("Couldn't save {name}: {e}"));
+                    }
+                }
+                Done::Document(r) => match r {
+                    Ok(path) => self.open_document(sh, &path),
+                    Err(e) => sh.say(format!("Couldn't make the Retouch document: {e}")),
+                },
                 Done::Opened(o) => {
                     if self.loading.as_deref() != Some(o.id.as_str()) {
                         continue;
                     }
                     self.loading = None;
+                    let mut o = o;
+                    // A Photoshop document's layers, rebuilt in Retouch.
+                    let mut psd_changed = false;
+                    let mut psd_rebuilt = false;
+                    if let Some((layers, notes, changed)) = o.psd.take() {
+                        if changed || o.settings.layers.is_empty() {
+                            psd_changed = changed;
+                            psd_rebuilt = true;
+                            let n = layers.len();
+                            o.settings.layers = layers;
+                            let more = if notes.len() > 2 { format!(" and {} more", notes.len() - 2) } else { String::new() };
+                            let left = if notes.is_empty() { String::new() } else { format!(". Not carried over: {}{more}", notes[..notes.len().min(2)].join("; ")) };
+                            sh.say(format!("{n} Photoshop layer{} opened in Retouch{left}", if n == 1 { "" } else { "s" }));
+                        }
+                    }
                     self.rt.reset(&o.settings.layers);
                     let sidecar = self
                         .list
@@ -333,7 +387,14 @@ impl Develop {
                         raw_file: o.raw_file,
                         sensor: o.sensor,
                         orientation: o.orientation,
+                        document: o.document,
                     });
+                    if psd_changed {
+                        self.save_at = Some(Instant::now());
+                    } else if psd_rebuilt && o.document {
+                        // Photoshop's layers rebuilt: the document gets Flightroom's own copy of them.
+                        self.doc_at = Some(Instant::now());
+                    }
                     self.dirty = true;
                 }
                 Done::Drawn {
@@ -458,12 +519,26 @@ impl Develop {
     pub fn ui(&mut self, ui: &mut Ui, sh: &mut Shared) {
         let ctx = ui.ctx().clone();
         self.take(sh, &ctx);
+        // A Retouch document: written into 2.5 s after the last change (rtdocs.jsx useAutosave).
+        if let Some(at) = self.doc_at {
+            if at.elapsed() > Duration::from_millis(2000) && self.drag_start.is_none() && self.save_at.is_none() {
+                self.save_doc_now();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
         if let Some(at) = self.save_at {
             if at.elapsed() > Duration::from_millis(500) && self.drag_start.is_none() {
-                self.flush(sh);
+                self.flush_soon(sh);
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
+        }
+        self.file_cmd(sh, &ctx);
+        self.new_doc_dialog(sh, &ctx);
+        if self.list.is_empty() && self.rt.on {
+            self.retouch_empty(ui);
+            return;
         }
         if self.list.is_empty() {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {

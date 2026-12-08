@@ -166,10 +166,12 @@ impl App {
                 });
                 widgets::section_label(ui, "Photos");
                 let go = |ui: &mut Ui, icon: &str, label: &str, t: Tab, this: &mut Self| {
-                    let on =
-                        t != Tab::Develop || this.develop.has_photo() || this.cull.has_photos();
-                    // Retouch is Develop in another mode.
+                    // Retouch is Develop in another mode (with its own documents when no photo is open).
                     let retouch = label == "Retouch";
+                    let on = t != Tab::Develop
+                        || retouch
+                        || this.develop.has_photo()
+                        || this.cull.has_photos();
                     let here = this.tab == t && (t != Tab::Develop || this.develop.retouch_on() == retouch);
                     let r = widgets::nav_item(ui, icon, label, here, on, None);
                     if !on {
@@ -627,6 +629,52 @@ mod shots {
         h.event(egui::Event::PointerButton { pos: at(pts.last().unwrap()), button: egui::PointerButton::Primary, pressed: false, modifiers: m });
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         h.step();
+    }
+
+    /// Retouch documents: FR4_HOME FR4_RETOUCH (an empty folder) FR4_PICK_FILE (a Photoshop file) FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn psd_shots() {
+        let docs = std::path::PathBuf::from(std::env::var("FR4_RETOUCH").unwrap());
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        {
+            let app = h.state_mut();
+            app.develop.set_retouch(true);
+            app.tab = Tab::Develop;
+        }
+        settle(&mut h);
+        save(&mut h, "psd-empty");
+        h.state_mut().develop.test_file("open");
+        for _ in 0..4 {
+            settle(&mut h);
+        }
+        save(&mut h, "psd-opened");
+        // Paint on it, then wait for it to be written into.
+        h.key_press(egui::Key::B);
+        let stroke: Vec<(f32, f32)> = (0..30).map(|i| (500.0 + i as f32 * 10.0, 420.0 + (i as f32 * 0.4).sin() * 40.0)).collect();
+        drag_on(&mut h, &stroke, egui::Modifiers::NONE);
+        for _ in 0..5 {
+            settle(&mut h);
+        }
+        save(&mut h, "psd-painted");
+        let file = docs.join("Poster.psd");
+        let bytes = std::fs::read(&file).unwrap();
+        let doc = flightroom_core::psd::Doc::parse(&bytes).unwrap();
+        let d = flightroom_core::formats::described(&doc);
+        eprintln!("saved: {} layers, state ok {}", d["layers"].as_array().map_or(0, |l| l.len()), d["saved"]["ok"]);
+        assert_eq!(d["saved"]["ok"], true);
+        let back = flightroom_engine::retouch::layers_from_text(d["saved"]["layers"].as_str().unwrap());
+        eprintln!("layers: {:?}", back.iter().map(|l| (l["name"].as_str().unwrap_or("").to_string(), l["kind"].as_str().unwrap_or("").to_string())).collect::<Vec<_>>());
+        // The flattened picture Photoshop shows.
+        let merged = doc.merged().unwrap();
+        let rgb: Vec<u8> = merged.iter().map(|&v| (v >> 8) as u8).collect();
+        let img = egui::ColorImage::from_rgb([doc.w, doc.h], &rgb);
+        let out = std::env::var("FR4_SHOTS").unwrap();
+        image::save_buffer(format!("{out}/psd-merged.png"), &img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect::<Vec<_>>(), doc.w as u32, doc.h as u32, image::ExtendedColorType::Rgb8).unwrap();
+        // A new blank document.
+        h.state_mut().develop.test_file("new");
+        settle(&mut h);
+        save(&mut h, "psd-new-dialog");
     }
 
     /// Retouch: FR4_HOME FR4_SHOOT (a folder with one subfolder of photos) FR4_SHOTS.

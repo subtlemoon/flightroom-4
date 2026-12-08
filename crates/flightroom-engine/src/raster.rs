@@ -215,11 +215,46 @@ impl Outline<'_> {
 
 // --- placed pictures -------------------------------------------------------------------
 
+/// The Photoshop document whose own layers "psd:<layer>" pictures are (the photo open in Develop).
+static DOCUMENT: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// Sets the Photoshop document "psd:<layer>" pictures come from.
+pub fn set_document(path: Option<std::path::PathBuf>) {
+    *DOCUMENT.lock().unwrap() = path;
+}
+
+/// Whether this computer has the font family (else another one is drawn).
+pub fn has_font(family: &str) -> bool {
+    family.is_empty() || db().faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(family)))
+}
+
+/// A Photoshop document's layer as straight RGBA: the copy Flightroom kept in the
+/// document when it saved it, else the layer's own pixels.
+pub fn psd_layer_rgba(path: &std::path::Path, src: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = std::fs::read(path).ok()?;
+    let doc = flightroom_core::psd::Doc::parse(&bytes).ok()?;
+    if let Some(png) = flightroom_core::psdwrite::asset(&doc, src) {
+        let img = image::load_from_memory(png).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        return Some((w, h, img.into_raw()));
+    }
+    let l = doc.layers.get(src.strip_prefix("psd:")?.parse::<usize>().ok()?)?;
+    let (w, h, rgba) = doc.layer_rgba(l).ok()?;
+    (w > 0 && h > 0).then_some((w as u32, h as u32, rgba))
+}
+
 /// A placed picture's pixels (premultiplied RGBA), decoded once and kept while in use.
 fn placed(src: &str) -> Option<Arc<Pixmap>> {
     static CACHE: OnceLock<Mutex<Vec<(String, Arc<Pixmap>)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    let key = format!("{}|{}", src.len(), &src[src.len().saturating_sub(120)..]);
+    let doc = if src.starts_with("psd:") { DOCUMENT.lock().unwrap().clone() } else { None };
+    let key = match &doc {
+        Some(p) => {
+            let stamp = std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+            format!("{}|{stamp:?}|{src}", p.display())
+        }
+        None => format!("{}|{}", src.len(), &src[src.len().saturating_sub(120)..]),
+    };
     {
         let mut c = cache.lock().unwrap();
         if let Some(i) = c.iter().position(|(k, _)| *k == key) {
@@ -229,13 +264,17 @@ fn placed(src: &str) -> Option<Arc<Pixmap>> {
             return Some(p);
         }
     }
-    // Only pictures kept in the layer itself here; a Photoshop document's own layers come with the PSD step.
-    let b64 = src.strip_prefix("data:")?.split_once(";base64,")?.1;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
+    let (w, h, rgba) = if let Some(path) = &doc {
+        psd_layer_rgba(path, src)?
+    } else {
+        let b64 = src.strip_prefix("data:")?.split_once(";base64,")?.1;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        (w, h, img.into_raw())
+    };
     let mut pm = Pixmap::new(w.max(1), h.max(1))?;
-    for (o, p) in pm.data_mut().chunks_exact_mut(4).zip(img.pixels()) {
+    for (o, p) in pm.data_mut().chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
         let a = p[3] as u32;
         o.copy_from_slice(&[((p[0] as u32 * a + 127) / 255) as u8, ((p[1] as u32 * a + 127) / 255) as u8, ((p[2] as u32 * a + 127) / 255) as u8, p[3]]);
     }

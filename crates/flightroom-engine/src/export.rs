@@ -59,7 +59,41 @@ pub struct Picture {
 }
 
 /// Renders the photo at `long_edge` (0: full size). The renderer must hold the photo's overview.
-pub fn export(r: &mut Renderer, info: &Info, s: &Settings, long_edge: f64, max_tex: u32, regions: &mut dyn Regions, mut progress: impl FnMut(usize, usize)) -> Result<Picture, String> {
+pub fn export(r: &mut Renderer, info: &Info, s: &Settings, long_edge: f64, max_tex: u32, regions: &mut dyn Regions, progress: impl FnMut(usize, usize)) -> Result<Picture, String> {
+    export_with(r, info, s, long_edge, max_tex, regions, None, progress)
+}
+
+/// A Retouch document rendered for saving (3.x psdsave.js): the flattened
+/// picture, and the wanted layers' own pixels (RGBA) and masks (grey) over the
+/// whole canvas, rows top first, by slot.
+pub struct Document {
+    pub picture: Picture,
+    pub px: std::collections::HashMap<usize, Vec<u8>>,
+    pub masks: std::collections::HashMap<usize, Vec<u8>>,
+}
+
+/// What to read back while saving: the layers drawn (saveDrawList) and which layers' pixels and masks.
+pub struct SaveWant {
+    pub draw_list: Vec<serde_json::Value>,
+    pub px: std::collections::HashMap<String, usize>,
+    pub mask: std::collections::HashMap<String, usize>,
+    pub groups: Vec<serde_json::Value>,
+}
+
+/// Renders a document at full size, uncropped, reading back what `want` asks for.
+pub fn render_document(r: &mut Renderer, info: &Info, s: &Settings, want: SaveWant, max_tex: u32, regions: &mut dyn Regions, progress: impl FnMut(usize, usize)) -> Result<Document, String> {
+    let mut s = s.clone();
+    s.crop = None;
+    let mut doc = Document { picture: Picture { w: 0, h: 0, rgb: Vec::new() }, px: Default::default(), masks: Default::default() };
+    let pic = export_with(r, info, &s, 0.0, max_tex, regions, Some((&want, &mut doc)), progress);
+    r.save_list = None;
+    r.capture = None;
+    doc.picture = pic?;
+    Ok(doc)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_with(r: &mut Renderer, info: &Info, s: &Settings, long_edge: f64, max_tex: u32, regions: &mut dyn Regions, mut save: Option<(&SaveWant, &mut Document)>, mut progress: impl FnMut(usize, usize)) -> Result<Picture, String> {
     let geo = Geometry::new(info.width as f64, info.height as f64, info.orientation, info.lens.clone());
     r.prepare(info, s)?;
     let f = geo.frame(s.crop.as_ref());
@@ -67,7 +101,10 @@ pub fn export(r: &mut Renderer, info: &Info, s: &Settings, long_edge: f64, max_t
     // A heal works out its colour from all around its edge, and filters, layer
     // styles and feathered masks reach for pixels around them, so a tile is
     // drawn with room around it for what crosses into the next one.
-    let layers = crate::retouch::render_layers(&s.layers, None);
+    let layers = match &save {
+        Some((w, _)) => w.draw_list.clone(),
+        None => crate::retouch::render_layers(&s.layers, None),
+    };
     let long = geo.ow.max(geo.oh);
     let mut reach: f64 = 0.0;
     for l in &layers {
@@ -84,11 +121,35 @@ pub fn export(r: &mut Renderer, info: &Info, s: &Settings, long_edge: f64, max_t
     let mut rgb = vec![0u8; (ew * eh * 3) as usize];
     for (i, &[itx, ity, itw, ith]) in tiles.iter().enumerate() {
         let (tx, ty, tw, th) = (itx as i64 - pad as i64, ity as i64 - pad as i64, itw + 2 * pad, ith + 2 * pad);
+        if let Some((w, _)) = &save {
+            r.save_list = Some(layers.clone());
+            r.capture = Some(crate::compose::Capture { px: w.px.clone(), mask: w.mask.clone(), groups: w.groups.clone(), got: Vec::new() });
+        }
         let full = part(r, info, s, &geo, &f, k, ew, eh, [tx, ty, tw as i64, th as i64], &layers, regions)?;
         // The middle of the padded tile.
         let (tw, th) = (itw, ith);
         let (tx, ty) = (itx, ity);
         let pw = (tw + 2 * pad) as usize;
+        if let (Some((_, doc)), Some(c)) = (save.as_mut(), r.capture.take()) {
+            for (mask, slot, got) in c.got {
+                let n = if mask { 1 } else { 4 };
+                let dst = if mask { doc.masks.entry(slot).or_insert_with(|| vec![0; (ew * eh) as usize]) } else { doc.px.entry(slot).or_insert_with(|| vec![0; (ew * eh * 4) as usize]) };
+                for row in 0..th as usize {
+                    // read back bottom row first: row `row` from the top of the tile
+                    let src_row = (th as usize - 1 - row) + pad as usize;
+                    let at = (src_row * pw + pad as usize) * 4;
+                    let src = &got[at..at + tw as usize * 4];
+                    let o = ((ty as usize + row) * ew as usize + tx as usize) * n;
+                    if mask {
+                        for (d, p) in dst[o..o + tw as usize].iter_mut().zip(src.chunks_exact(4)) {
+                            *d = p[0];
+                        }
+                    } else {
+                        dst[o..o + tw as usize * 4].copy_from_slice(src);
+                    }
+                }
+            }
+        }
         let mut px = Vec::with_capacity((tw * th * 4) as usize);
         for y in 0..th as usize {
             let at = ((y + pad as usize) * pw + pad as usize) * 4;

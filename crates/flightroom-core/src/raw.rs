@@ -133,6 +133,44 @@ impl Raw {
         })
     }
 
+    /// A picture that isn't a camera RAW (JPEG, PNG, HEIC, a Photoshop document...),
+    /// made linear through its colour profile (3.x develop.rs picture()).
+    pub fn picture(path: &Path, key: String) -> Result<Raw, String> {
+        let ext = crate::photolib::ext_of(&path.to_string_lossy());
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let pic = crate::formats::decode_deep(&bytes, &ext)?;
+        drop(bytes);
+        let prof = crate::icc::read(pic.icc.as_deref());
+        let mut rgb = vec![0u16; pic.w * pic.h * 3];
+        rgb.par_chunks_mut(3 << 12).zip(pic.rgb.par_chunks(3 << 12)).for_each(|(o, i)| {
+            for (k, (o, &v)) in o.iter_mut().zip(i).enumerate() {
+                *o = f16::from_f32(prof.curves[k % 3][v as usize]).to_bits();
+            }
+        });
+        Ok(Raw {
+            path: path.to_path_buf(),
+            key,
+            data: Vec::new(),
+            stride: 0,
+            ox: 0,
+            oy: 0,
+            w: pic.w,
+            h: pic.h,
+            cfa: [[0, 1], [1, 2]],
+            black: [[0.0; 2]; 2],
+            scale: [[1.0; 2]; 2],
+            wb: [1.0, 1.0, 1.0],
+            // XYZ under D50 (as profiles state it) -> the picture's RGB.
+            matrices: vec![(5003.0, crate::icc::from_xyz(&prof))],
+            make: String::new(),
+            model: String::new(),
+            exif_model: String::new(),
+            lens: None,
+            rgb,
+            psd: pic.psd,
+        })
+    }
+
     /// Not a camera RAW (no sensor data: nothing to demosaic or denoise).
     pub fn rendered(&self) -> bool {
         self.data.is_empty()

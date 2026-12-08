@@ -77,6 +77,10 @@ pub enum Job {
         layers: bool,
         want: super::retouch::Want,
     },
+    /// Saves a Retouch document (a Photoshop file in Retouch's folder) with these settings.
+    SaveDoc { id: String, s: Box<Settings> },
+    /// A developed picture (full size, uncropped settings as given) as a new Retouch document.
+    ToDocument { id: String, s: Box<Settings>, name: String },
     /// AI Denoise finished (from its own thread).
     Denoised {
         id: String,
@@ -101,9 +105,18 @@ pub struct Opened {
     /// The sensor's size and the photo's orientation (to place mask handles).
     pub sensor: [f64; 2],
     pub orientation: u32,
+    /// A Photoshop document's layers rebuilt for Retouch, what didn't come along,
+    /// and whether Photoshop changed it since Flightroom saved it.
+    pub psd: Option<(Vec<serde_json::Value>, Vec<String>, bool)>,
+    /// One of Retouch's documents (saved into as it's worked on).
+    pub document: bool,
 }
 
 pub enum Done {
+    /// A Retouch document saved (or why not).
+    SavedDoc { id: String, err: Option<String> },
+    /// A new Retouch document made from the photo (its path, or why not).
+    Document(Result<std::path::PathBuf, String>),
     Opened(Box<Opened>),
     /// RGBA, top row first; `full`: the whole picture's size at this scale.
     Drawn {
@@ -327,6 +340,8 @@ fn run(
     let mut ren = Renderer::new(gpu, false);
     let mut photo: Option<Photo> = None;
     let mut last_part: Option<([usize; 7], Source)> = None;
+    // Layer pixels and masks last written to a Retouch document.
+    let mut doc_cache = std::collections::HashMap::new();
     while let Ok(first) = jobs.recv() {
         // Only the newest photo and the newest drawing matter; AI jobs all run.
         let mut open = None;
@@ -341,6 +356,26 @@ fn run(
                 Job::Draw { .. } => draw = Some(j),
                 _ => rest.push(j),
             }
+        }
+        // Documents are written before another photo opens (only the newest save of each).
+        let (saves, rest): (Vec<Job>, Vec<Job>) = rest.into_iter().partition(|j| matches!(j, Job::SaveDoc { .. }));
+        let mut seen = Vec::new();
+        for j in saves.into_iter().rev() {
+            let Job::SaveDoc { id, s } = j else { continue };
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id.clone());
+            let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
+                continue;
+            };
+            if let Some(src) = p.source(s.g("aiDenoise"), &dirs) {
+                ren.set_source(src);
+            }
+            last_part = None;
+            let err = save_doc(&mut ren, gpu.max_tex, p, &s, &mut doc_cache).err();
+            let _ = done.send(Done::SavedDoc { id, err });
+            ctx.request_repaint();
         }
         if let Some(Job::Open { id, path, sidecar }) = open {
             photo = None;
@@ -393,6 +428,22 @@ fn run(
                             let _ = done.send(Done::AiFailed { id, task, err });
                         }
                     }
+                }
+                Job::SaveDoc { .. } => {}
+                Job::ToDocument { id, s, name } => {
+                    let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
+                        continue;
+                    };
+                    if let Some(src) = p.source(s.g("aiDenoise"), &dirs) {
+                        ren.set_source(src);
+                    }
+                    last_part = None;
+                    let dn = p.denoised.as_deref().filter(|_| p.dn_shown > 0.0).map(|d| (d.as_slice(), p.dn_shown as f32 / 100.0));
+                    let mut parts = Parts { raw: &p.raw, dn, last: &mut None };
+                    let r = export::export(&mut ren, &p.info, &s, 0.0, gpu.max_tex, &mut parts, |_, _| {})
+                        .and_then(|pic| super::psdsave::from_picture(&name, pic.w as usize, pic.h as usize, &pic.rgb));
+                    let _ = done.send(Done::Document(r));
+                    ctx.request_repaint();
                 }
                 Job::Picture { id, s, edge, layers, want } => {
                     let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
@@ -591,17 +642,56 @@ fn open_photo(
     sidecar: Option<&str>,
     dirs: &DenoiseDirs,
 ) -> Result<(Photo, Opened), String> {
-    let raw = Arc::new(Raw::decode_raw(path, String::new())?);
+    let is_raw = flightroom_core::photolib::RAW_EXTS
+        .contains(&flightroom_core::photolib::ext_of(&path.to_string_lossy()).as_str());
+    let raw = Arc::new(if is_raw {
+        Raw::decode_raw(path, String::new())?
+    } else {
+        Raw::picture(path, String::new())?
+    });
     let info = Info::open(&raw, path, sidecar)?;
     let as_shot = color::as_shot_temp_tint(info.as_shot, &info.matrices);
     let sv = &info.saved;
-    let settings = Settings::from_xmp(
+    let mut settings = Settings::from_xmp(
         &sv.settings,
         &sv.curves,
         as_shot,
         &sv.own,
         sv.look.as_deref(),
     );
+    // A JPEG, PNG or Photoshop document is already sharpened and clean: Lightroom starts those at 0.
+    if raw.rendered() {
+        if !sv.settings.contains_key("Sharpness") {
+            settings.set("sharpen", 0.0);
+        }
+        if !sv.settings.contains_key("ColorNoiseReduction") {
+            settings.set("nrColor", 0.0);
+        }
+    }
+    // A Photoshop document Flightroom saved: its layers as they were.
+    let saved_psd = raw.psd.as_ref().and_then(|d| d.get("saved"));
+    if !sv.own.contains_key("Layers") {
+        if let Some(sp) = saved_psd.filter(|sp| sp["ok"] == true) {
+            if let Some(text) = sp["layers"].as_str() {
+                settings.layers = flightroom_engine::retouch::layers_from_text(text);
+            }
+        }
+    }
+    // A Photoshop document opened for the first time, or changed in Photoshop since
+    // Flightroom saved it: its layers to rebuild in Retouch.
+    let changed = saved_psd.is_some_and(|sp| sp["ok"] != true);
+    let psd = raw
+        .psd
+        .as_ref()
+        .filter(|d| (changed || (saved_psd.is_none() && !sv.own.contains_key("Layers"))) && d["layers"].as_array().is_some_and(|l| !l.is_empty()))
+        .map(|d| {
+            let bytes = std::fs::read(path).unwrap_or_default();
+            let (layers, notes) = super::psdlayers::psd_layers(d, &|i| super::psdlayers::mask_grey(&bytes, i, 2048), &mut super::psdlayers::ids());
+            (layers, notes, changed)
+        })
+        .filter(|p| !p.0.is_empty());
+    // "psd:<layer>" pictures come from this document.
+    flightroom_engine::raster::set_document(raw.psd.is_some().then(|| path.to_path_buf()));
     let geo = Geometry::new(
         info.width as f64,
         info.height as f64,
@@ -637,8 +727,30 @@ fn open_photo(
         orientation: info.orientation,
         settings,
         problem,
+        psd,
+        document: super::psdsave::is_document(&path.to_string_lossy()),
     };
     Ok((p, opened))
+}
+
+/// What a document's layers drawing from below depend on: the Develop settings (as text, in a set order).
+fn develop_key(s: &Settings) -> String {
+    let mut d = s.clone();
+    d.layers.clear();
+    let mut n: Vec<(String, f64)> = std::mem::take(&mut d.n).into_iter().collect();
+    n.sort_by(|a, b| a.0.cmp(&b.0));
+    format!("{n:?}|{d:?}")
+}
+
+/// Saves the open Retouch document (psdsave.rs).
+fn save_doc(ren: &mut Renderer, max_tex: u32, p: &Photo, s: &Settings, cache: &mut std::collections::HashMap<String, super::psdsave::Cached>) -> Result<(), String> {
+    let size = format!("{}|{}x{}", p.id, p.info.width, p.info.height);
+    let under = format!("{size}|{}", develop_key(s));
+    let specs = super::psdsave::save_specs(&s.layers, &size, &under);
+    let raw = p.raw.clone();
+    super::psdsave::write_document(&p.raw.path, specs, &s.layers, cache, &mut |want| {
+        export::render_document(ren, &p.info, s, want, max_tex, &mut &*raw, |_, _| {})
+    })
 }
 
 /// AI grade measures its tries at this size (long edge): big enough to
