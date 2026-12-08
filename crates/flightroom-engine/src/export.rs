@@ -8,7 +8,29 @@ use crate::render::{ap, export_size, mat, mm, source_map, Geometry, Renderer, So
 use flightroom_core::raw::Raw;
 
 const TILE: u32 = 2048;
+// A tile is drawn with room around it for Retouch effects that reach past its
+// edge. The padded tile is one picture on the graphics card, so its edge is
+// capped; wider room shrinks the tile instead, down to MIN_TILE.
 pub const MAX_PADDED: u32 = 6144;
+const MIN_TILE: u32 = 512;
+
+/// Tiles ([x, y, w, h], output px) for an ew x eh export whose effects reach
+/// `reach` output px past a tile's edge, and the room (pad) drawn around each.
+pub fn tile_grid(ew: u32, eh: u32, reach: f64, max_padded: u32) -> (u32, Vec<[u32; 4]>) {
+    let pad = (reach.max(0.0).ceil() as u32).min((max_padded - MIN_TILE) / 2);
+    let tile = TILE.min(max_padded - 2 * pad);
+    let mut tiles = Vec::new();
+    let mut ty = 0;
+    while ty < eh {
+        let mut tx = 0;
+        while tx < ew {
+            tiles.push([tx, ty, tile.min(ew - tx), tile.min(eh - ty)]);
+            tx += tile;
+        }
+        ty += tile;
+    }
+    (pad, tiles)
+}
 
 /// Where a part of the photo comes from: the RAW file, or (to compare with 3.x) a recording.
 pub trait Regions {
@@ -42,21 +64,36 @@ pub fn export(r: &mut Renderer, info: &Info, s: &Settings, long_edge: f64, max_t
     r.prepare(info, s)?;
     let f = geo.frame(s.crop.as_ref());
     let (k, ew, eh) = export_size(&f, long_edge);
-    // No Retouch layers yet, so nothing reaches past a tile: no room around them.
-    let tile = TILE.min(MAX_PADDED.min(max_tex));
-    let mut tiles = Vec::new();
-    let mut ty = 0;
-    while ty < eh {
-        let mut tx = 0;
-        while tx < ew {
-            tiles.push([tx, ty, tile.min(ew - tx), tile.min(eh - ty)]);
-            tx += tile;
+    // A heal works out its colour from all around its edge, and filters, layer
+    // styles and feathered masks reach for pixels around them, so a tile is
+    // drawn with room around it for what crosses into the next one.
+    let layers = crate::retouch::render_layers(&s.layers, None);
+    let long = geo.ow.max(geo.oh);
+    let mut reach: f64 = 0.0;
+    for l in &layers {
+        reach = reach.max(crate::retouch::layer_reach(l, long, k));
+        for op in crate::retouch::ops(l) {
+            if matches!(op["t"].as_str(), Some("heal" | "patch")) {
+                if let Some(b) = crate::retouch::op_bounds(op, geo.ow, geo.oh) {
+                    reach = reach.max((b[2] - b[0]).max(b[3] - b[1]) * k * 0.5 + 16f64.max(long * k * 0.004));
+                }
+            }
         }
-        ty += tile;
     }
+    let (pad, tiles) = tile_grid(ew, eh, reach, MAX_PADDED.min(max_tex));
     let mut rgb = vec![0u8; (ew * eh * 3) as usize];
-    for (i, &[tx, ty, tw, th]) in tiles.iter().enumerate() {
-        let px = part(r, info, s, &geo, &f, k, ew, eh, [tx, ty, tw, th], regions)?;
+    for (i, &[itx, ity, itw, ith]) in tiles.iter().enumerate() {
+        let (tx, ty, tw, th) = (itx as i64 - pad as i64, ity as i64 - pad as i64, itw + 2 * pad, ith + 2 * pad);
+        let full = part(r, info, s, &geo, &f, k, ew, eh, [tx, ty, tw as i64, th as i64], &layers, regions)?;
+        // The middle of the padded tile.
+        let (tw, th) = (itw, ith);
+        let (tx, ty) = (itx, ity);
+        let pw = (tw + 2 * pad) as usize;
+        let mut px = Vec::with_capacity((tw * th * 4) as usize);
+        for y in 0..th as usize {
+            let at = ((y + pad as usize) * pw + pad as usize) * 4;
+            px.extend_from_slice(&full[at..at + tw as usize * 4]);
+        }
         // Bottom row first, as read back.
         for row in 0..th {
             let src = &px[((th - 1 - row) * tw * 4) as usize..((th - row) * tw * 4) as usize];
@@ -85,7 +122,7 @@ pub fn jpeg(p: &Picture, quality: u8) -> Result<Vec<u8>, String> {
 /// size ew x eh), from the part of the RAW file it shows: RGBA, bottom row first.
 /// The renderer must be prepared for these settings.
 #[allow(clippy::too_many_arguments)]
-pub fn part(r: &mut Renderer, info: &Info, s: &Settings, geo: &Geometry, f: &crate::render::Frame, k: f64, ew: u32, eh: u32, [tx, ty, tw, th]: [u32; 4], regions: &mut dyn Regions) -> Result<Vec<u8>, String> {
+pub fn part(r: &mut Renderer, info: &Info, s: &Settings, geo: &Geometry, f: &crate::render::Frame, k: f64, ew: u32, eh: u32, [tx, ty, tw, th]: [i64; 4], layers: &[serde_json::Value], regions: &mut dyn Regions) -> Result<Vec<u8>, String> {
     let (ewf, ehf) = (ew as f64, eh as f64);
     let to_oriented = geo.frame_to_oriented(f);
     let to_source = source_map(geo, s);
@@ -122,7 +159,19 @@ pub fn part(r: &mut Renderer, info: &Info, s: &Settings, geo: &Geometry, f: &cra
         let rect = [x0 / geo.sw, y0 / geo.sh, rw / geo.sw, rh / geo.sh];
         r.set_hi(Some((&region, rect)));
     }
-    let px = r.render_tile(info, s, geo, f, &out2frame, tw, th)?;
+    // Retouch clones and heals in this tile copy from elsewhere: those parts at full size too.
+    if !layers.is_empty() {
+        let ob = [[0.0, 0.0], [twf, 0.0], [0.0, thf], [twf, thf]].map(|[x, y]| ap(&o2o, x, y));
+        let bx = [min(&ob.map(|p| p[0])), min(&ob.map(|p| p[1])), max(&ob.map(|p| p[0])), max(&ob.map(|p| p[1]))];
+        let mut parts = Vec::new();
+        for g in crate::retouch::source_regions(layers, geo.ow, geo.oh, geo.sw, geo.sh, &to_source, bx, k, 64) {
+            let frame = regions.part(g.x, g.y, g.w, g.h, g.ow, g.oh)?;
+            parts.push((g.id, frame, [g.x as f64 / geo.sw, g.y as f64 / geo.sh, g.w as f64 / geo.sw, g.h as f64 / geo.sh]));
+        }
+        r.set_op_hi(parts);
+    }
+    let px = r.render_tile(info, s, geo, f, &out2frame, tw as u32, th as u32)?;
     r.set_hi(None);
+    r.set_op_hi(Vec::new());
     Ok(px)
 }

@@ -99,7 +99,7 @@ fn curve_name(c: &[[f64; 2]]) -> &'static str {
     }
 }
 
-/// params.js toXmp, without Retouch layers (4.0 doesn't edit those yet, so they're left as they are).
+/// params.js toXmp.
 pub fn to_xmp(s: &Settings) -> Xmp {
     let mut x = Xmp::default();
     let set = &mut x.set;
@@ -168,6 +168,7 @@ pub fn to_xmp(s: &Settings) -> Xmp {
     x.own.insert("GlowStyle".into(), if s.g("glow") != 0.0 { format!("{}", s.or("glowStyle", 2.0) as i64) } else { String::new() });
     x.own.insert("Look".into(), s.look.clone());
     x.own.insert("Masks".into(), masks_to_json(&s.masks));
+    x.own.insert("Layers".into(), crate::retouch::layers_to_text(&s.layers));
     let dn = s.g("aiDenoise");
     x.own.insert("Denoise".into(), if dn != 0.0 { format!("{}", dn) } else { String::new() });
     if !s.masks.is_empty() || s.masks_owned {

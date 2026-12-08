@@ -29,6 +29,10 @@ const FR_BLIT: &str = "struct FrU { uDst: vec4f, frFlip: f32, frH: f32 }
   return textureSampleLevel(uTex, uTex_s, (vec2f(p.x, y) - u.uDst.xy) / u.uDst.zw, 0.0);
 }";
 
+const FR_CLEAR: &str = "struct FrU { uColor: vec4f, frFlip: f32, frH: f32 }
+@group(0) @binding(0) var<uniform> u: FrU;
+@fragment fn main() -> @location(0) vec4f { return u.uColor; }";
+
 /// A program as wgsl.gen.js describes it.
 #[derive(Deserialize, Debug)]
 struct ProgDef {
@@ -110,6 +114,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A texture on the graphics card. Several handles can share one texture with
 /// different sampling (as webgpu.js nearestView does).
+#[derive(Clone)]
 pub struct Tex {
     pub id: u64,
     pub w: u32,
@@ -175,6 +180,8 @@ impl Blend {
 struct Program {
     def: ProgDef,
     frag: wgpu::ShaderModule,
+    /// Brush dabs: the program's own vertex shader, fed one instance per dab.
+    vert: Option<wgpu::ShaderModule>,
     group: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
 }
@@ -221,6 +228,17 @@ fn parse_programs() -> HashMap<String, ProgDef> {
             nearest: 0,
         },
     );
+    defs.insert(
+        "frClear".into(),
+        ProgDef {
+            frag: FR_CLEAR.into(),
+            vert: None,
+            size: 32,
+            uniforms: [("uColor", 0, "vec4"), ("frFlip", 16, "float"), ("frH", 20, "float")].into_iter().map(|(n, o, t)| (n.to_string(), (o, t.to_string(), 0))).collect(),
+            textures: vec![],
+            nearest: 0,
+        },
+    );
     defs
 }
 
@@ -250,9 +268,7 @@ impl Gpu {
         let quad = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("quad"), source: wgpu::ShaderSource::Wgsl(QUAD.into()) });
         let mut programs = HashMap::new();
         for (name, def) in parse_programs() {
-            if def.vert.is_some() {
-                continue; // brush dabs (Retouch): not drawn here yet
-            }
+            let vert = def.vert.as_ref().map(|v| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(&name), source: wgpu::ShaderSource::Wgsl(v.as_str().into()) }));
             let frag = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(&name), source: wgpu::ShaderSource::Wgsl(def.frag.as_str().into()) });
             let vis = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
             let mut entries = vec![wgpu::BindGroupLayoutEntry {
@@ -280,7 +296,7 @@ impl Gpu {
             }
             let group = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(&name), entries: &entries });
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(&name), bind_group_layouts: &[Some(&group)], immediate_size: 0 });
-            programs.insert(name, Program { def, frag, group, layout });
+            programs.insert(name, Program { def, frag, vert, group, layout });
         }
         let arena = device.create_buffer(&wgpu::BufferDescriptor { label: Some("uniforms"), size: ARENA, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         Ok(Gpu {
@@ -438,10 +454,19 @@ impl Gpu {
         c.entry((name.to_string(), format, blend))
             .or_insert_with(|| {
                 let p = &self.programs[name];
+                const DAB: [Option<wgpu::VertexBufferLayout>; 1] = [Some(wgpu::VertexBufferLayout {
+                    array_stride: 16,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 1 }],
+                })];
+                let vertex = match &p.vert {
+                    Some(v) => wgpu::VertexState { module: v, entry_point: Some("main"), compilation_options: Default::default(), buffers: &DAB },
+                    None => wgpu::VertexState { module: &self.quad, entry_point: Some("main"), compilation_options: Default::default(), buffers: &[] },
+                };
                 self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(name),
                     layout: Some(&p.layout),
-                    vertex: wgpu::VertexState { module: &self.quad, entry_point: Some("main"), compilation_options: Default::default(), buffers: &[] },
+                    vertex,
                     fragment: Some(wgpu::FragmentState {
                         module: &p.frag,
                         entry_point: Some("main"),
@@ -499,6 +524,18 @@ impl Gpu {
 
     /// A full-target pass of a program (or just `rect` of it, y up).
     pub fn draw(&self, name: &str, target: &Target, uniforms: &[(&str, U)], rect: Option<[i32; 4]>) {
+        self.run(name, target, uniforms, rect, None);
+    }
+
+    /// Brush dabs (x, y, radius, angle each) through a program with its own vertex shader, as 3.x's drawDabs.
+    pub fn draw_dabs(&self, name: &str, target: &Target, uniforms: &[(&str, U)], dabs: &[f32]) {
+        if dabs.len() < 4 {
+            return;
+        }
+        self.run(name, target, uniforms, None, Some(dabs));
+    }
+
+    fn run(&self, name: &str, target: &Target, uniforms: &[(&str, U)], rect: Option<[i32; 4]>, dabs: Option<&[f32]>) {
         let p = self.programs.get(name).unwrap_or_else(|| panic!("no program {name}"));
         let def = &p.def;
         let mut st = self.state.lock().unwrap();
@@ -549,12 +586,29 @@ impl Gpu {
         pass.set_pipeline(&pipe);
         pass.set_bind_group(0, &group, &[off as u32]);
         pass.set_scissor_rect(sc[0], sc[1], sc[2], sc[3]);
-        pass.draw(0..3, 0..1);
+        match dabs {
+            Some(d) => {
+                use wgpu::util::DeviceExt;
+                let bytes: Vec<u8> = d.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("dabs"), contents: &bytes, usage: wgpu::BufferUsages::VERTEX });
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.draw(0..6, 0..(d.len() / 4) as u32);
+            }
+            None => pass.draw(0..3, 0..1),
+        }
     }
 
-    /// Fills a target with one colour.
+    /// Fills a target with one colour (just the scissor box while one is set, as WebGL).
     pub fn clear(&self, target: &Target, c: [f64; 4]) {
         let mut st = self.state.lock().unwrap();
+        if st.scissor.is_some() {
+            let blend = st.blend.take();
+            drop(st);
+            let col = c.map(|v| v as f32);
+            self.draw("frClear", target, &[("uColor", U::V(&col))], None);
+            self.state.lock().unwrap().blend = blend;
+            return;
+        }
         let enc = st.enc.get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
         enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("clear"),
@@ -569,7 +623,9 @@ impl Gpu {
     }
 
     /// A target's picture into another, scaled to fit; exact when the sizes match.
+    /// Leaves no scissor box set, as 3.x's blit.
     pub fn blit(&self, from: &Target, to: &Target, linear: bool) {
+        self.state.lock().unwrap().scissor = None;
         if from.w == to.w && from.h == to.h && from.fmt.wgpu() == to.fmt.wgpu() {
             let mut st = self.state.lock().unwrap();
             let enc = st.enc.get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));

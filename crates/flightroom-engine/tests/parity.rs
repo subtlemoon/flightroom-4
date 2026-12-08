@@ -29,12 +29,24 @@ fn draws_what_3x_draws() {
         let want = std::fs::read(c.with_extension(if export { "rgb" } else { "rgba" })).unwrap();
         let r = parity::check(&gpu, &rec, &bin, &want, &data.join("in"), 2).unwrap();
         let name = c.file_stem().unwrap().to_string_lossy().to_string();
+        // FR4_SAVE=1: 4.0's picture beside 3.x's, for looking at the differences.
+        if std::env::var("FR4_SAVE").is_ok() {
+            std::fs::write(c.with_extension("fr4.rgba"), &r.pixels).unwrap();
+        }
         let mask_grain = rec["s"]["masks"].as_array().is_some_and(|ms| ms.iter().any(|m| m["hidden"] != true && m["adj"]["grain"].as_f64().unwrap_or(0.0) > 0.0));
         let grain = rec["s"]["grain"].as_f64().unwrap_or(0.0) > 0.0 || mask_grain;
         // Within one 8-bit step (a handful of pixels in 10 million may be 2-3 off: deep night shadows,
         // where two chips' float rounding meets noise reduction); grain, a sine hash each chip
         // computes its own way, statistically.
-        let pixels_ok = if grain { r.mean < 0.75 && r.detail < 0.03 } else { r.max <= 4 && r.over_one * 100_000 <= r.pixels.len() };
+        // Retouch layers chain many 8-bit passes (as 3.x does), so two chips' rounding shows
+        // along stroke edges, and a pencil dab's edge pixel can flip: alike on average, and
+        // hardly a pixel in 100,000 more than 16 steps off.
+        let layers = [&rec["s"]["layers"], &rec["set"]["layers"]].iter().any(|v| v.as_array().is_some_and(|l| !l.is_empty()));
+        let wanted: Vec<u8> = if export { want.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect() } else { want.clone() };
+        let far = r.pixels.chunks_exact(4).zip(wanted.chunks_exact(4)).filter(|(a, b)| (0..3).any(|c| (a[c] as i32 - b[c] as i32).abs() > 16)).count();
+        let pixels_ok = if layers {
+            r.mean < 0.3 && r.detail < 0.01 && far * 100_000 <= r.pixels.len() / 4
+        } else if grain { r.mean < 0.75 && r.detail < 0.03 } else { r.max <= 4 && r.over_one * 100_000 <= r.pixels.len() };
         eprintln!("{name}: max {} over one {} mean {:.2} detail {:.3}, {} differences", r.max, r.over_one, r.mean, r.detail, r.calls.len());
         if !r.calls.is_empty() || !pixels_ok {
             failed.push(format!("{name}: max {} mean {:.2} detail {:.3} {:?}", r.max, r.mean, r.detail, r.calls.iter().take(3).collect::<Vec<_>>()));

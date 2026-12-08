@@ -1,5 +1,6 @@
 pub mod acr3;
 pub mod color;
+pub mod compose;
 pub mod export;
 pub mod gpu;
 pub mod info;
@@ -11,4 +12,5 @@ pub mod parity;
 pub mod profile;
 pub mod render;
 pub mod replay;
+pub mod retouch;
 pub mod save;

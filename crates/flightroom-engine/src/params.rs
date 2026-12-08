@@ -312,6 +312,10 @@ impl Settings {
                 .map(|a| a.into_iter().filter(|x| x["parts"].is_array()).take(16).collect())
                 .unwrap_or_default();
         }
+        // Retouch layers (Flightroom's own; Lightroom has nothing like them).
+        if let Some(l) = own.get("Layers").filter(|l| !l.is_empty()) {
+            s.layers = crate::retouch::layers_from_text(l);
+        }
         if let Some(dn) = own.get("Denoise").and_then(|t| js_number(t)) {
             if dn > 0.0 && dn <= 100.0 {
                 s.set("aiDenoise", js_round(dn));

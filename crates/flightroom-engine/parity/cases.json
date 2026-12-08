@@ -530,5 +530,1320 @@
     }
    ]
   }
+ },
+ {
+  "name": "7451-rt-paint",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "a",
+     "name": "a",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [
+      {
+       "t": "paint",
+       "size": 0.02,
+       "hard": 60,
+       "flow": 80,
+       "opacity": 90,
+       "color": [
+        0.9,
+        0.2,
+        0.1
+       ],
+       "pts": [
+        [
+         0.1,
+         0.1
+        ],
+        [
+         0.3,
+         0.2
+        ],
+        [
+         0.5,
+         0.15
+        ],
+        [
+         0.7,
+         0.3
+        ]
+       ]
+      },
+      {
+       "t": "erase",
+       "size": 0.01,
+       "pts": [
+        [
+         0.2,
+         0.05
+        ],
+        [
+         0.3,
+         0.3
+        ]
+       ]
+      },
+      {
+       "t": "paint",
+       "size": 0.03,
+       "alias": true,
+       "color": [
+        0.1,
+        0.3,
+        0.9
+       ],
+       "pts": [
+        [
+         0.6,
+         0.7
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "name": "b",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 70,
+     "fill": 100,
+     "blend": "multiply",
+     "ops": [
+      {
+       "t": "fill",
+       "color": [
+        1,
+        0.8,
+        0.2
+       ],
+       "clip": {
+        "shapes": [
+         {
+          "mode": "add",
+          "kind": "rect",
+          "x0": 0.55,
+          "y0": 0.2,
+          "x1": 0.85,
+          "y1": 0.5
+         }
+        ],
+        "invert": false,
+        "feather": 0
+       }
+      },
+      {
+       "t": "gradient",
+       "x0": 0.1,
+       "y0": 0.6,
+       "x1": 0.4,
+       "y1": 0.9,
+       "style": "radial",
+       "c0": [
+        0,
+        0.5,
+        1,
+        1
+       ],
+       "c1": [
+        1,
+        1,
+        1,
+        0
+       ],
+       "clip": {
+        "shapes": [
+         {
+          "mode": "add",
+          "kind": "ellipse",
+          "x0": 0.1,
+          "y0": 0.55,
+          "x1": 0.4,
+          "y1": 0.9
+         },
+         {
+          "mode": "sub",
+          "kind": "rect",
+          "x0": 0.2,
+          "y0": 0.6,
+          "x1": 0.25,
+          "y1": 0.7
+         }
+        ],
+        "invert": false,
+        "feather": 0.01
+       }
+      }
+     ]
+    },
+    {
+     "id": "c",
+     "name": "c",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "screen",
+     "ops": [
+      {
+       "t": "gradient",
+       "x0": 0.0,
+       "y0": 0.0,
+       "x1": 1.0,
+       "y1": 1.0,
+       "style": "linear",
+       "c0": [
+        0.2,
+        0.1,
+        0.4,
+        1
+       ],
+       "c1": [
+        0,
+        0,
+        0,
+        0
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "7451-rt-clone-heal",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "a",
+     "name": "a",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [
+      {
+       "t": "clone",
+       "size": 0.03,
+       "hard": 50,
+       "dx": 0.15,
+       "dy": 0.05,
+       "pts": [
+        [
+         0.3,
+         0.4
+        ],
+        [
+         0.35,
+         0.45
+        ],
+        [
+         0.4,
+         0.42
+        ]
+       ]
+      },
+      {
+       "t": "heal",
+       "size": 0.025,
+       "dx": -0.1,
+       "dy": 0.08,
+       "pts": [
+        [
+         0.6,
+         0.3
+        ],
+        [
+         0.62,
+         0.35
+        ]
+       ]
+      },
+      {
+       "t": "patch",
+       "dx": 0.05,
+       "dy": -0.1,
+       "clip": {
+        "shapes": [
+         {
+          "mode": "add",
+          "kind": "poly",
+          "pts": [
+           [
+            0.3,
+            0.1
+           ],
+           [
+            0.5,
+            0.15
+           ],
+           [
+            0.45,
+            0.4
+           ],
+           [
+            0.28,
+            0.35
+           ]
+          ]
+         }
+        ],
+        "invert": false,
+        "feather": 0
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "7451-rt-tools",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "bg",
+     "name": "bg",
+     "kind": "photo",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [
+      {
+       "t": "dodge",
+       "size": 0.04,
+       "strength": 40,
+       "range": 1,
+       "pts": [
+        [
+         0.2,
+         0.3
+        ],
+        [
+         0.4,
+         0.35
+        ]
+       ]
+      },
+      {
+       "t": "burn",
+       "size": 0.04,
+       "strength": 30,
+       "range": 2,
+       "pts": [
+        [
+         0.5,
+         0.6
+        ],
+        [
+         0.7,
+         0.65
+        ]
+       ]
+      },
+      {
+       "t": "sponge",
+       "size": 0.05,
+       "strength": 60,
+       "pts": [
+        [
+         0.3,
+         0.7
+        ],
+        [
+         0.35,
+         0.8
+        ]
+       ]
+      },
+      {
+       "t": "blur",
+       "size": 0.03,
+       "strength": 70,
+       "pts": [
+        [
+         0.6,
+         0.2
+        ],
+        [
+         0.8,
+         0.25
+        ]
+       ]
+      },
+      {
+       "t": "sharpen",
+       "size": 0.03,
+       "strength": 50,
+       "pts": [
+        [
+         0.1,
+         0.5
+        ],
+        [
+         0.2,
+         0.55
+        ]
+       ]
+      },
+      {
+       "t": "smudge",
+       "size": 0.02,
+       "strength": 60,
+       "pts": [
+        [
+         0.45,
+         0.45
+        ],
+        [
+         0.55,
+         0.5
+        ],
+        [
+         0.6,
+         0.52
+        ]
+       ]
+      },
+      {
+       "t": "redeye",
+       "clip": {
+        "shapes": [
+         {
+          "mode": "add",
+          "kind": "rect",
+          "x0": 0.55,
+          "y0": 0.2,
+          "x1": 0.85,
+          "y1": 0.5
+         }
+        ],
+        "invert": false,
+        "feather": 0
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "7451-rt-adjust",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "c",
+     "name": "c",
+     "kind": "adjust",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "adj": {
+      "type": "curves",
+      "ch": "rgb",
+      "rgb": [
+       [
+        0,
+        0
+       ],
+       [
+        90,
+        60
+       ],
+       [
+        180,
+        200
+       ],
+       [
+        255,
+        255
+       ]
+      ],
+      "r": [
+       [
+        0,
+        10
+       ],
+       [
+        255,
+        255
+       ]
+      ],
+      "g": [
+       [
+        0,
+        0
+       ],
+       [
+        255,
+        255
+       ]
+      ],
+      "b": [
+       [
+        0,
+        0
+       ],
+       [
+        128,
+        110
+       ],
+       [
+        255,
+        255
+       ]
+      ]
+     },
+     "mask": {
+      "base": 1,
+      "ops": [
+       {
+        "t": "paint",
+        "size": 0.08,
+        "color": [
+         0,
+         0,
+         0
+        ],
+        "pts": [
+         [
+          0.5,
+          0.5
+         ],
+         [
+          0.7,
+          0.6
+         ]
+        ]
+       }
+      ],
+      "feather": 0.01,
+      "density": 80
+     }
+    },
+    {
+     "id": "h",
+     "name": "h",
+     "kind": "adjust",
+     "hidden": false,
+     "opacity": 60,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "adj": {
+      "type": "hsl",
+      "hue": 30,
+      "sat": -40,
+      "light": 5,
+      "colorize": false
+     }
+    },
+    {
+     "id": "l",
+     "name": "l",
+     "kind": "adjust",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "adj": {
+      "type": "levels",
+      "ch": "rgb",
+      "rgb": {
+       "in0": 10,
+       "in1": 240,
+       "gamma": 1.2,
+       "out0": 0,
+       "out1": 255
+      },
+      "r": {
+       "in0": 0,
+       "in1": 255,
+       "gamma": 1,
+       "out0": 0,
+       "out1": 255
+      },
+      "g": {
+       "in0": 0,
+       "in1": 255,
+       "gamma": 1,
+       "out0": 0,
+       "out1": 255
+      },
+      "b": {
+       "in0": 0,
+       "in1": 255,
+       "gamma": 0.9,
+       "out0": 0,
+       "out1": 255
+      }
+     }
+    },
+    {
+     "id": "bw",
+     "name": "bw",
+     "kind": "adjust",
+     "hidden": false,
+     "opacity": 50,
+     "fill": 100,
+     "blend": "soft",
+     "ops": [],
+     "adj": {
+      "type": "bw",
+      "reds": 40,
+      "yellows": 60,
+      "greens": 40,
+      "cyans": 60,
+      "blues": 20,
+      "magentas": 80,
+      "tint": true,
+      "tintColor": [
+       0.88,
+       0.78,
+       0.6
+      ]
+     }
+    },
+    {
+     "id": "gm",
+     "name": "gm",
+     "kind": "adjust",
+     "hidden": false,
+     "opacity": 30,
+     "fill": 100,
+     "blend": "overlay",
+     "ops": [],
+     "adj": {
+      "type": "gradmap",
+      "c0": [
+       0.1,
+       0,
+       0.2
+      ],
+      "c1": [
+       1,
+       0.9,
+       0.7
+      ],
+      "reverse": false
+     },
+     "mask": {
+      "base": 0,
+      "ops": [
+       {
+        "t": "gradient",
+        "x0": 0,
+        "y0": 0,
+        "x1": 0,
+        "y1": 1,
+        "style": "linear",
+        "c0": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "c1": [
+         0,
+         0,
+         0,
+         1
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "7451-rt-groups",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "g",
+     "name": "g",
+     "kind": "group",
+     "hidden": false,
+     "opacity": 80,
+     "fill": 100,
+     "blend": "pass",
+     "ops": [],
+     "mask": {
+      "base": 1,
+      "ops": [
+       {
+        "t": "fill",
+        "color": [
+         0,
+         0,
+         0
+        ],
+        "clip": {
+         "shapes": [
+          {
+           "mode": "add",
+           "kind": "rect",
+           "x0": 0.55,
+           "y0": 0.2,
+           "x1": 0.85,
+           "y1": 0.5
+          }
+         ],
+         "invert": false,
+         "feather": 0
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": "f",
+     "name": "f",
+     "kind": "fill",
+     "hidden": false,
+     "opacity": 50,
+     "fill": 100,
+     "blend": "color",
+     "ops": [],
+     "fillDef": {
+      "type": "solid",
+      "color": [
+       0.2,
+       0.5,
+       0.3
+      ]
+     },
+     "parent": "g"
+    },
+    {
+     "id": "p",
+     "name": "p",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [
+      {
+       "t": "paint",
+       "size": 0.06,
+       "color": [
+        1,
+        1,
+        0
+       ],
+       "pts": [
+        [
+         0.2,
+         0.2
+        ],
+        [
+         0.8,
+         0.8
+        ]
+       ]
+      }
+     ],
+     "parent": "g"
+    },
+    {
+     "id": "cl",
+     "name": "cl",
+     "kind": "fill",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "hardLight",
+     "ops": [],
+     "fillDef": {
+      "type": "gradient",
+      "g": {
+       "x0": 0,
+       "y0": 0,
+       "x1": 1,
+       "y1": 0,
+       "style": "linear",
+       "c0": [
+        1,
+        0,
+        0,
+        1
+       ],
+       "c1": [
+        0,
+        0,
+        1,
+        1
+       ]
+      }
+     },
+     "clip": true,
+     "parent": "g"
+    },
+    {
+     "id": "st",
+     "name": "st",
+     "kind": "stamp",
+     "hidden": false,
+     "opacity": 60,
+     "fill": 100,
+     "blend": "lighten",
+     "ops": [],
+     "tf": [
+      0.9,
+      0.1,
+      0.05,
+      -0.1,
+      0.9,
+      0.03
+     ]
+    },
+    {
+     "id": "dk",
+     "name": "dk",
+     "kind": "fill",
+     "hidden": true,
+     "opacity": 20,
+     "fill": 100,
+     "blend": "difference",
+     "ops": [],
+     "fillDef": {
+      "type": "solid",
+      "color": [
+       0,
+       0,
+       0
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "7451-rt-filters",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "p1",
+     "name": "p1",
+     "kind": "photo",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "filters": [
+      {
+       "type": "gaussian",
+       "on": true,
+       "radius": 6
+      }
+     ],
+     "mask": {
+      "base": 0,
+      "ops": [
+       {
+        "t": "paint",
+        "size": 0.1,
+        "color": [
+         1,
+         1,
+         1
+        ],
+        "pts": [
+         [
+          0.3,
+          0.3
+         ],
+         [
+          0.6,
+          0.4
+         ]
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "id": "p2",
+     "name": "p2",
+     "kind": "photo",
+     "hidden": false,
+     "opacity": 50,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "filters": [
+      {
+       "type": "unsharp",
+       "on": true,
+       "amount": 150,
+       "radius": 2,
+       "threshold": 4
+      },
+      {
+       "type": "motion",
+       "on": true,
+       "angle": 20,
+       "distance": 30
+      }
+     ]
+    },
+    {
+     "id": "p3",
+     "name": "p3",
+     "kind": "photo",
+     "hidden": false,
+     "opacity": 70,
+     "fill": 100,
+     "blend": "luminosity",
+     "ops": [],
+     "filters": [
+      {
+       "type": "mosaic",
+       "on": true,
+       "cell": 12,
+       "clip": {
+        "shapes": [
+         {
+          "mode": "add",
+          "kind": "ellipse",
+          "x0": 0.1,
+          "y0": 0.55,
+          "x1": 0.4,
+          "y1": 0.9
+         },
+         {
+          "mode": "sub",
+          "kind": "rect",
+          "x0": 0.2,
+          "y0": 0.6,
+          "x1": 0.25,
+          "y1": 0.7
+         }
+        ],
+        "invert": false,
+        "feather": 0.01
+       }
+      },
+      {
+       "type": "maximum",
+       "on": true,
+       "radius": 2
+      }
+     ]
+    },
+    {
+     "id": "p4",
+     "name": "p4",
+     "kind": "photo",
+     "hidden": false,
+     "opacity": 80,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "filters": [
+      {
+       "type": "tiltshift",
+       "on": true,
+       "blur": 40,
+       "pos": 50,
+       "focus": 15,
+       "trans": 20,
+       "angle": 0
+      }
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "7451-rt-styles",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "s",
+     "name": "s",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 60,
+     "blend": "normal",
+     "ops": [
+      {
+       "t": "paint",
+       "size": 0.05,
+       "color": [
+        0.9,
+        0.9,
+        0.95
+       ],
+       "pts": [
+        [
+         0.2,
+         0.3
+        ],
+        [
+         0.5,
+         0.4
+        ],
+        [
+         0.8,
+         0.3
+        ]
+       ]
+      },
+      {
+       "t": "fill",
+       "color": [
+        0.3,
+        0.6,
+        0.9
+       ],
+       "clip": {
+        "shapes": [
+         {
+          "mode": "add",
+          "kind": "ellipse",
+          "x0": 0.1,
+          "y0": 0.55,
+          "x1": 0.4,
+          "y1": 0.9
+         },
+         {
+          "mode": "sub",
+          "kind": "rect",
+          "x0": 0.2,
+          "y0": 0.6,
+          "x1": 0.25,
+          "y1": 0.7
+         }
+        ],
+        "invert": false,
+        "feather": 0.01
+       }
+      }
+     ],
+     "style": {
+      "shadow": {
+       "on": true,
+       "color": [
+        0,
+        0,
+        0
+       ],
+       "opacity": 60,
+       "size": 0.01,
+       "distance": 0.01,
+       "angle": 120,
+       "spread": 5
+      },
+      "glow": {
+       "on": true,
+       "color": [
+        1,
+        0.9,
+        0.5
+       ],
+       "opacity": 50,
+       "size": 0.02
+      },
+      "stroke": {
+       "on": true,
+       "color": [
+        1,
+        0,
+        0
+       ],
+       "size": 0.003,
+       "opacity": 100
+      },
+      "innerShadow": {
+       "on": true,
+       "color": [
+        0,
+        0,
+        0
+       ],
+       "opacity": 50,
+       "size": 0.01,
+       "distance": 0.005
+      },
+      "innerGlow": {
+       "on": true,
+       "color": [
+        1,
+        1,
+        1
+       ],
+       "opacity": 40,
+       "size": 0.01
+      },
+      "overlay": {
+       "on": true,
+       "color": [
+        0.2,
+        0.8,
+        0.4
+       ],
+       "opacity": 30
+      },
+      "gradient": {
+       "on": true,
+       "c0": [
+        0,
+        0,
+        0
+       ],
+       "c1": [
+        1,
+        1,
+        1
+       ],
+       "opacity": 40,
+       "angle": 45,
+       "style": "linear"
+      },
+      "satin": {
+       "on": true,
+       "color": [
+        0,
+        0,
+        0
+       ],
+       "opacity": 40,
+       "size": 0.01,
+       "distance": 0.01,
+       "angle": 19
+      },
+      "bevel": {
+       "on": true,
+       "style": "inner",
+       "size": 0.008,
+       "depth": 100,
+       "angle": 120,
+       "altitude": 30,
+       "soften": 0.002,
+       "hiOpacity": 75,
+       "loOpacity": 75
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "7451-rt-stretch",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "x",
+     "name": "x",
+     "kind": "stretch",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "stretch": {
+      "col": true,
+      "at": 0.5,
+      "from": 0.2,
+      "to": 0.8
+     },
+     "tf": [
+      20,
+      0,
+      -0.55,
+      0,
+      1,
+      0
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "name": "export-7530-retouch",
+  "photo": "JWL_7530",
+  "export": true,
+  "edge": 4096,
+  "set": {
+   "shadows": 30,
+   "layers": [
+    {
+     "id": "a",
+     "name": "a",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [
+      {
+       "id": "o1",
+       "t": "heal",
+       "size": 0.03,
+       "dx": 0.1,
+       "dy": 0.05,
+       "pts": [
+        [
+         0.49,
+         0.48
+        ],
+        [
+         0.51,
+         0.52
+        ]
+       ]
+      },
+      {
+       "id": "o2",
+       "t": "clone",
+       "size": 0.02,
+       "dx": -0.2,
+       "dy": 0.1,
+       "pts": [
+        [
+         0.3,
+         0.3
+        ],
+        [
+         0.35,
+         0.32
+        ]
+       ]
+      },
+      {
+       "id": "o3",
+       "t": "paint",
+       "size": 0.01,
+       "color": [
+        1,
+        0.5,
+        0
+       ],
+       "pts": [
+        [
+         0.45,
+         0.5
+        ],
+        [
+         0.55,
+         0.5
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "b",
+     "name": "b",
+     "kind": "photo",
+     "hidden": false,
+     "opacity": 50,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "filters": [
+      {
+       "type": "gaussian",
+       "on": true,
+       "radius": 8
+      }
+     ],
+     "mask": {
+      "base": 0,
+      "ops": [
+       {
+        "id": "o4",
+        "t": "paint",
+        "size": 0.1,
+        "color": [
+         1,
+         1,
+         1
+        ],
+        "pts": [
+         [
+          0.5,
+          0.3
+         ],
+         [
+          0.5,
+          0.7
+         ]
+        ]
+       }
+      ],
+      "feather": 0.005
+     }
+    },
+    {
+     "id": "c",
+     "name": "c",
+     "kind": "pixel",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [
+      {
+       "id": "o5",
+       "t": "paint",
+       "size": 0.02,
+       "color": [
+        0.2,
+        0.4,
+        1
+       ],
+       "pts": [
+        [
+         0.4,
+         0.6
+        ],
+        [
+         0.6,
+         0.45
+        ]
+       ]
+      }
+     ],
+     "style": {
+      "shadow": {
+       "on": true,
+       "color": [
+        0,
+        0,
+        0
+       ],
+       "opacity": 70,
+       "size": 0.005,
+       "distance": 0.005,
+       "angle": 120
+      }
+     }
+    }
+   ]
+  }
  }
 ]

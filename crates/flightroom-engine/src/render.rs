@@ -293,13 +293,13 @@ pub enum Logged {
 
 // --- The renderer ------------------------------------------------------------
 
-enum Uv<'a> {
+pub(crate) enum Uv<'a> {
     F(f64),
     V(Vec<f64>),
     W(Vec<f32>),
     T(&'a Tex),
 }
-type Us<'a> = Vec<(&'static str, Uv<'a>)>;
+pub(crate) type Us<'a> = Vec<(&'static str, Uv<'a>)>;
 
 fn v<const N: usize>(a: [f64; N]) -> Uv<'static> {
     Uv::V(a.to_vec())
@@ -347,7 +347,8 @@ pub struct Source {
 }
 
 pub struct Renderer<'g> {
-    gpu: &'g Gpu,
+    pub(crate) gpu: &'g Gpu,
+    composer: Option<Box<crate::compose::Composer>>,
     pub log: Option<RefCell<Vec<Logged>>>,
     curve_tex: Tex,
     hue_tex: Tex,
@@ -355,6 +356,8 @@ pub struct Renderer<'g> {
     src: Option<(Tex, Source)>,
     /// A full-resolution part of the photo: its texture, rect and safe rect (photo 0-1).
     hi: Option<(Tex, [f64; 4], [f64; 4])>,
+    /// Exports: sharp copies of what Retouch clones and stretches copy from, by op (or layer) id.
+    op_hi: HashMap<String, (Tex, [f64; 4])>,
     guide: Option<[Target; 3]>,
     guide_key: String,
     chroma: Option<[Target; 2]>,
@@ -407,6 +410,8 @@ impl<'g> Renderer<'g> {
         let log = log.then(|| RefCell::new(Vec::new()));
         let mut r = Renderer {
             gpu,
+            composer: None,
+            op_hi: HashMap::new(),
             curve_tex: gpu.tex(Fmt::Rgba16f, 1, 1, None),
             hue_tex: gpu.tex(Fmt::Rgba16f, 1, 1, None),
             blank: gpu.tex(Fmt::Rgb16f, 1, 1, Some(Data::F32(&[0.0; 3]))),
@@ -445,7 +450,7 @@ impl<'g> Renderer<'g> {
         r
     }
 
-    fn note(&self, l: Logged) {
+    pub(crate) fn note(&self, l: Logged) {
         if let Some(log) = &self.log {
             log.borrow_mut().push(l);
         }
@@ -465,7 +470,7 @@ impl<'g> Renderer<'g> {
         self.gpu.target(w, h, fmt, false)
     }
 
-    fn draw(&self, name: &str, target: &Target, us: &Us) {
+    pub(crate) fn draw(&self, name: &str, target: &Target, us: &Us) {
         let owned: Vec<Vec<f32>> = us
             .iter()
             .map(|(_, u)| match u {
@@ -513,6 +518,11 @@ impl<'g> Renderer<'g> {
     /// A full-resolution part of the photo (rect in photo coordinates, 0-1), or none.
     pub fn set_hi(&mut self, part: Option<(&Source, [f64; 4])>) {
         self.hi = part.map(|(f, rect)| (self.gpu.tex(Fmt::Rgb16f, f.w, f.h, Some(Data::Half(&f.data))), rect, rect));
+    }
+
+    /// Sharp parts of the photo for Retouch clones and stretches (id, part, rect in photo coordinates).
+    pub fn set_op_hi(&mut self, parts: Vec<(String, Source, [f64; 4])>) {
+        self.op_hi = parts.into_iter().map(|(id, f, rect)| (id, (self.gpu.tex(Fmt::Rgb16f, f.w, f.h, Some(Data::Half(&f.data))), rect))).collect();
     }
 
     fn color_key(s: &Settings) -> String {
@@ -827,9 +837,6 @@ impl<'g> Renderer<'g> {
         if !s.look.is_empty() {
             return Err("looks aren't drawn by 4.0 yet".into());
         }
-        if !s.layers.is_empty() {
-            return Err("Retouch layers aren't drawn by 4.0 yet".into());
-        }
         self.update_guide(info, s);
         self.masks = crate::masks::shown(&s.masks).into_iter().cloned().collect();
         self.measure(s);
@@ -868,7 +875,30 @@ impl<'g> Renderer<'g> {
         }
         self.measure(s);
         let out2ori = mm(&geo.frame_to_oriented(frame), out2frame);
-        self.draw_photo(info, s, geo, frame, out2frame, &out2ori, target);
+        // Retouch layers on top (compose.rs).
+        let layers = crate::retouch::render_layers(&s.layers, None);
+        if layers.is_empty() {
+            self.draw_photo(info, s, geo, frame, out2frame, &out2ori, target);
+            return Ok(());
+        }
+        let mut comp = self.composer.take().unwrap_or_default();
+        let mut base = |r: &mut Renderer<'g>, t: &Target, m: Option<Mat>, op: Option<&str>| match m {
+            None => r.draw_photo(info, s, geo, frame, out2frame, &out2ori, t),
+            Some(m) => {
+                // A clone's source or a photo layer: no mask overlay; a sharper source for that op where there is one.
+                let view = r.mask_view.take();
+                let sharp = op.and_then(|id| r.op_hi.get(id)).map(|(tex, rect)| (tex.clone(), *rect, *rect));
+                let swap = sharp.is_some();
+                let saved = if swap { std::mem::replace(&mut r.hi, sharp) } else { None };
+                r.draw_photo(info, s, geo, frame, out2frame, &m, t);
+                if swap {
+                    r.hi = saved;
+                }
+                r.mask_view = view;
+            }
+        };
+        comp.render(self, &mut base, &layers, geo, &out2ori, target);
+        self.composer = Some(comp);
         Ok(())
     }
 

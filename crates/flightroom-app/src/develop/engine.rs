@@ -718,7 +718,8 @@ fn draw_view(
             k,
             ew,
             eh,
-            [tx, ty, tw, th],
+            [tx as i64, ty as i64, tw as i64, th as i64],
+            &flightroom_engine::retouch::render_layers(&s.layers, None),
             &mut parts,
         )?
     } else {
