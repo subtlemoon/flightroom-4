@@ -1845,5 +1845,153 @@
     }
    ]
   }
+ },
+ {
+  "name": "7451-rt-raster",
+  "photo": "JWL_7451",
+  "set": {
+   "layers": [
+    {
+     "id": "r",
+     "name": "r",
+     "kind": "shape",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "shape": {
+      "kind": "rect",
+      "x0": 0.05,
+      "y0": 0.05,
+      "x1": 0.35,
+      "y1": 0.3,
+      "fill": [
+       0.2,
+       0.6,
+       0.9
+      ],
+      "radius": 0.02,
+      "stroke": {
+       "width": 0.004,
+       "color": [
+        1,
+        1,
+        1
+       ]
+      }
+     }
+    },
+    {
+     "id": "e",
+     "name": "e",
+     "kind": "shape",
+     "hidden": false,
+     "opacity": 70,
+     "fill": 100,
+     "blend": "multiply",
+     "ops": [],
+     "shape": {
+      "kind": "ellipse",
+      "x0": 0.4,
+      "y0": 0.1,
+      "x1": 0.6,
+      "y1": 0.4,
+      "fill": [
+       0.9,
+       0.3,
+       0.2
+      ]
+     }
+    },
+    {
+     "id": "s",
+     "name": "s",
+     "kind": "shape",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "shape": {
+      "kind": "polygon",
+      "sides": 5,
+      "star": true,
+      "x0": 0.65,
+      "y0": 0.05,
+      "x1": 0.95,
+      "y1": 0.45,
+      "fill": [
+       1,
+       0.85,
+       0.1
+      ]
+     }
+    },
+    {
+     "id": "l",
+     "name": "l",
+     "kind": "shape",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "shape": {
+      "kind": "line",
+      "x0": 0.05,
+      "y0": 0.9,
+      "x1": 0.95,
+      "y1": 0.6,
+      "weight": 0.006,
+      "fill": [
+       1,
+       1,
+       1
+      ]
+     }
+    },
+    {
+     "id": "t",
+     "name": "t",
+     "kind": "text",
+     "hidden": false,
+     "opacity": 100,
+     "fill": 100,
+     "blend": "normal",
+     "ops": [],
+     "text": {
+      "text": "Flightroom\nRetouch",
+      "font": "Arial",
+      "size": 0.06,
+      "color": [
+       1,
+       1,
+       1
+      ],
+      "bold": true,
+      "x": 0.55,
+      "y": 0.55,
+      "align": "center",
+      "tracking": 50,
+      "leading": 1.2
+     },
+     "style": {
+      "shadow": {
+       "on": true,
+       "color": [
+        0,
+        0,
+        0
+       ],
+       "opacity": 70,
+       "size": 0.004,
+       "distance": 0.004,
+       "angle": 120
+      }
+     }
+    }
+   ]
+  }
  }
 ]

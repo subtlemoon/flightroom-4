@@ -10,7 +10,6 @@
 //! edge with a smooth fill (push-pull pyramid), like a healing brush.
 //!
 //! The same draws with the same uniforms as 3.x, so the pictures match.
-//! Not here yet: text, shape and placed-picture layers (their strokes are drawn).
 
 use crate::color::inv3;
 use crate::gpu::{Blend, Data, Fmt, Gpu, Target, Tex, U};
@@ -145,6 +144,10 @@ pub struct Composer {
     sets: Vec<Set>,
     sels: Vec<(String, Tex)>,
     luts: Vec<(String, Tex)>,
+    /// Text, shape and placed-picture layers as drawn (key, picture, where it sits).
+    rasters: Vec<(String, Tex, [f64; 4])>,
+    /// Pattern Overlay pictures.
+    pats: Vec<(String, Tex)>,
     pyr: OnceCell<(Vec<Target>, Vec<Target>)>,
     cur: usize,
 }
@@ -282,11 +285,84 @@ impl Composer {
                 }
                 self.draw_op(r, base, &op, t, lc, LAYER);
             }
+            "text" | "shape" | "image" if layer[kind].is_object() => {
+                let Some(i) = self.raster_of(gpu, layer, lc) else {
+                    // Not drawn yet (a picture still to come): just its strokes.
+                    for op in ops(layer) {
+                        self.draw_op(r, base, op, t, lc, LAYER);
+                    }
+                    return;
+                };
+                gpu.set_blend(Some(Blend::Over));
+                let (tex, rect) = (&self.rasters[i].1, self.rasters[i].2);
+                let tt = || Uv::T(tex);
+                r.draw("op", t.t(gpu, LAYER), &vec![
+                    ("uKind", f(7.0)),
+                    ("uImg", tt()),
+                    ("uImgRect", vv(&rect)),
+                    ("uOpacity", f(1.0)),
+                    ("uUseCov", f(0.0)),
+                    ("uUseSel", f(0.0)),
+                    ("uOut2Ori", lc.u_out2ori()),
+                    ("uOriSize", lc.ori_size()),
+                    ("uCov", tt()),
+                    ("uSrcTex", tt()),
+                    ("uMem", tt()),
+                    ("uSel", tt()),
+                    ("uSnap", tt()),
+                    ("uBack", tt()),
+                ]);
+                gpu.set_blend(None);
+            }
             _ => {}
         }
         for op in ops(layer) {
             self.draw_op(r, base, op, t, lc, LAYER);
         }
+    }
+
+    /// A Pattern Overlay's picture as a texture (None if it can't be read).
+    fn pat_tex(&mut self, gpu: &Gpu, src: &str) -> Option<usize> {
+        let key = format!("{}|{}", src.len(), &src[src.len().saturating_sub(120)..]);
+        if let Some(i) = self.pats.iter().position(|(k, _)| *k == key) {
+            return Some(i);
+        }
+        let (w, h, data) = crate::raster::picture_rgba(src)?;
+        self.pats.push((key, gpu.tex(Fmt::Rgba8, w, h, Some(Data::U8(&data)))));
+        if self.pats.len() > 8 {
+            self.pats.remove(0);
+        }
+        Some(self.pats.len() - 1)
+    }
+
+    /// A text, shape or placed-picture layer drawn at about the size it's shown
+    /// (in steps, so zooming doesn't draw it again every frame).
+    fn raster_of(&mut self, gpu: &Gpu, l: &Value, lc: &Ctx) -> Option<usize> {
+        let step = 1.25f64.powf((lc.k.max(1e-3).ln() / 1.25f64.ln()).ceil());
+        let kind = kind_of(l);
+        let what = if kind == "image" {
+            let src = st(&l["image"], "src");
+            let mut im = l["image"].clone();
+            im["src"] = json!(format!("{}{}", src.len(), &src[src.len().saturating_sub(120)..]));
+            im
+        } else {
+            l[kind].clone()
+        };
+        let key = format!("{kind}|{what}|{step:.4}|{}x{}", lc.ow, lc.oh);
+        if let Some(i) = self.rasters.iter().position(|(k, ..)| *k == key) {
+            let hit = self.rasters.remove(i);
+            self.rasters.push(hit);
+            return Some(self.rasters.len() - 1);
+        }
+        // Pictures (a Photoshop document's layers among them) up to 8192 px, so they keep their detail in an export.
+        let max = (if kind == "image" { 8192 } else { 4096 }).min(gpu.max_tex) as f64;
+        let (pm, rect) = crate::raster::rasterize(l, lc.ow, lc.oh, step, max)?;
+        let tex = gpu.tex(Fmt::Rgba8, pm.width(), pm.height(), Some(Data::U8(pm.data())));
+        self.rasters.push((key, tex, rect));
+        if self.rasters.len() > 24 {
+            self.rasters.remove(0);
+        }
+        Some(self.rasters.len() - 1)
     }
 
     /// A layer mask into the mask buffer: reveal or hide all, then its strokes, fills and gradients.
@@ -444,15 +520,21 @@ impl Composer {
         }
         let rev = truthy(gr, "reverse");
         let (c0, c1) = (nums(gr, "c0", &[0.0, 0.0, 0.0]), nums(gr, "c1", &[1.0, 1.0, 1.0]));
-        // Pattern overlays need their picture decoded, which 4.0 doesn't do yet.
         let pt = sty("pattern");
-        let tile = [1.0, 1.0];
+        let pat = if on(pt) { pt["src"].as_str().filter(|s| !s.is_empty()).and_then(|src| self.pat_tex(gpu, src)) } else { None };
+        let tile = if pat.is_some() {
+            let sc = num(pt, "scale", 100.0) / 100.0;
+            let d = |k: &str| { let v = n0(pt, k); if v == 0.0 { 64.0 } else { v } };
+            [1f64.max(d("w") * sc), 1f64.max(d("h") * sc)]
+        } else {
+            [1.0, 1.0]
+        };
         let lt = t.t(gpu, LAYER);
         let stroke = sty("stroke");
         let ov = sty("overlay");
         r.draw("style", t.t(gpu, FXB), &vec![
-            ("uUsePat", f(0.0)),
-            ("uPat", tx(lt)),
+            ("uUsePat", f(if pat.is_some() { 1.0 } else { 0.0 })),
+            ("uPat", Uv::T(pat.map_or(&lt.tex, |i| &self.pats[i].1))),
             ("uPatA", f(num(pt, "opacity", 100.0) / 100.0)),
             ("uPatTile", vv(&[tile[0], tile[1], n0(pt, "x") * tile[0], n0(pt, "y") * tile[1]])),
             ("uOut2Ori", lc.u_out2ori()),

@@ -44,8 +44,10 @@ fn draws_what_3x_draws() {
         let layers = [&rec["s"]["layers"], &rec["set"]["layers"]].iter().any(|v| v.as_array().is_some_and(|l| !l.is_empty()));
         let wanted: Vec<u8> = if export { want.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect() } else { want.clone() };
         let far = r.pixels.chunks_exact(4).zip(wanted.chunks_exact(4)).filter(|(a, b)| (0..3).any(|c| (a[c] as i32 - b[c] as i32).abs() > 16)).count();
+        // Type is drawn from the font files by each version's own rasteriser: its edges differ.
+        let text = rec["set"]["layers"].as_array().is_some_and(|l| l.iter().any(|l| l["kind"] == "text"));
         let pixels_ok = if layers {
-            r.mean < 0.3 && r.detail < 0.01 && far * 100_000 <= r.pixels.len() / 4
+            r.mean < 0.3 && r.detail < 0.01 && (text || far * 100_000 <= r.pixels.len() / 4)
         } else if grain { r.mean < 0.75 && r.detail < 0.03 } else { r.max <= 4 && r.over_one * 100_000 <= r.pixels.len() };
         eprintln!("{name}: max {} over one {} mean {:.2} detail {:.3}, {} differences", r.max, r.over_one, r.mean, r.detail, r.calls.len());
         if !r.calls.is_empty() || !pixels_ok {

@@ -209,7 +209,6 @@ pub fn op_bounds(op: &Value, ow: f64, oh: f64) -> Option<[f64; 4]> {
 }
 
 /// Text, shape and placed-picture layers: where they draw (oriented px, before the layer's transform).
-/// Text boxes need the text laid out, which 4.0 doesn't do yet.
 pub fn raster_bounds(l: &Value, ow: f64, oh: f64) -> Option<[f64; 4]> {
     let kind = kind_of(l);
     if kind == "image" && l["image"].is_object() {
@@ -221,6 +220,10 @@ pub fn raster_bounds(l: &Value, ow: f64, oh: f64) -> Option<[f64; 4]> {
         let pad = if sh["stroke"].is_object() { n0(&sh["stroke"], "width") * ow.max(oh) } else { 0.0 } + 2.0;
         let (x0, x1, y0, y1) = (n0(sh, "x0"), n0(sh, "x1"), n0(sh, "y0"), n0(sh, "y1"));
         return Some([x0.min(x1) * ow - pad, y0.min(y1) * oh - pad, x0.max(x1) * ow + pad, y0.max(y1) * oh + pad]);
+    }
+    if kind == "text" && l["text"].is_object() {
+        let b = crate::raster::text_layout(&l["text"], ow, oh).bx;
+        return Some([b[0] - 2.0, b[1] - 2.0, b[2] + 2.0, b[3] + 2.0]);
     }
     None
 }

@@ -10,6 +10,7 @@ pub mod mood;
 pub mod params;
 pub mod parity;
 pub mod profile;
+pub mod raster;
 pub mod render;
 pub mod replay;
 pub mod retouch;
