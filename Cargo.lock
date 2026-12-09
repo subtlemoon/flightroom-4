@@ -1780,6 +1780,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tauri-winrt-notification",
+ "ureq",
  "windows",
  "winresource",
  "zune-jpeg",

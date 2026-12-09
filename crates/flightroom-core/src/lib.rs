@@ -15,3 +15,5 @@ pub mod library;
 pub mod catalog;
 pub mod autorate;
 pub mod webstore;
+pub mod compat;
+pub mod gear;

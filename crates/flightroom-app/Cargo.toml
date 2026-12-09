@@ -9,6 +9,7 @@ name = "flightroom4"
 path = "src/main.rs"
 
 [dependencies]
+ureq = "3"
 flightroom-core = { path = "../flightroom-core" }
 flightroom-engine = { path = "../flightroom-engine" }
 flightroom-ai = { path = "../flightroom-ai" }

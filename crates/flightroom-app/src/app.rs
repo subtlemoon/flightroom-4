@@ -72,6 +72,7 @@ enum Tab {
     Cull,
     Develop,
     Settings,
+    Gear,
 }
 
 pub struct App {
@@ -80,6 +81,7 @@ pub struct App {
     library: Library,
     cull: Cull,
     develop: Develop,
+    gear: crate::gearui::GearUi,
     /// Settings' AI card, filled on a worker thread (checking the models can reach the network).
     ai_status: Arc<std::sync::Mutex<Option<flightroom_ai::Status>>>,
 }
@@ -121,6 +123,7 @@ impl App {
         let cfg = Config::load();
         let tab = match cfg.tab.as_str() {
             "cull" | "develop" => Tab::Cull,
+            "gear" => Tab::Gear,
             _ => Tab::Library,
         };
         let mut sh = Shared {
@@ -155,6 +158,7 @@ impl App {
             library,
             cull,
             develop: Develop::new(ai),
+            gear: crate::gearui::GearUi::new(&cc.egui_ctx),
             ai_status: Default::default(),
         }
     }
@@ -202,6 +206,11 @@ impl App {
                 go(ui, "photo", "Culling", Tab::Cull, self);
                 go(ui, "develop", "Develop", Tab::Develop, self);
                 go(ui, "heal", "Retouch", Tab::Develop, self);
+                widgets::section_label(ui, "Gear");
+                let here = self.tab == Tab::Gear;
+                if self.gear.nav(ui, here) {
+                    self.switch(Tab::Gear);
+                }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.label(widgets::faint(format!(
                         "Preview {}",
@@ -238,6 +247,7 @@ impl App {
         let name = match t {
             Tab::Cull => "cull",
             Tab::Develop => "develop",
+            Tab::Gear => "gear",
             _ => "library",
         };
         if t == Tab::Settings {
@@ -410,6 +420,12 @@ impl eframe::App for App {
             Tab::Cull => self.cull.ui(ui, &mut self.sh),
             Tab::Develop => self.develop.ui(ui, &mut self.sh),
             Tab::Settings => self.settings(ui),
+            Tab::Gear => {
+                self.gear.ui(ui);
+                if let Some(t) = self.gear.toast.take() {
+                    self.sh.say(t);
+                }
+            }
         }
         match self.sh.pending.take() {
             Some(Action::Cull { folder, id }) => {
@@ -660,6 +676,41 @@ mod shots {
         h.event(egui::Event::PointerButton { pos: at(pts.last().unwrap()), button: egui::PointerButton::Primary, pressed: false, modifiers: m });
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         h.step();
+    }
+
+    /// Gear pages: FR4_HOME (empty: starts with the built-in kits) FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn gear_shots() {
+        use crate::gearui::Page;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440.0, 900.0))
+            .with_accessibility_check(false)
+            .wgpu()
+            .build_eframe(|cc| App::new(cc));
+        let show = |h: &mut egui_kittest::Harness<'_, App>, p: Page, name: &str| {
+            h.state_mut().gear.go(p);
+            h.state_mut().switch(Tab::Gear);
+            for _ in 0..6 {
+                h.step();
+            }
+            save(h, name);
+        };
+        show(&mut h, Page::Mine, "gear-mine");
+        show(&mut h, Page::Catalog, "gear-catalog");
+        show(&mut h, Page::News, "gear-news");
+        let gid = h.state().gear.g.groups()[0]["id"].as_str().unwrap().to_string();
+        let kid = h.state().gear.g.groups()[0]["presets"][0]["id"].as_str().unwrap().to_string();
+        show(&mut h, Page::Group(gid.clone()), "gear-group");
+        show(&mut h, Page::Kit(gid, kid), "gear-kit");
+        h.state_mut().gear.go(Page::Catalog);
+        h.state_mut().gear.open_detail("nikon-z7ii");
+        // The panel slides in.
+        for _ in 0..10 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        save(&mut h, "gear-detail");
     }
 
     /// Export: FR4_HOME FR4_SHOOT (a folder with one subfolder of photos) FR4_SHOTS.

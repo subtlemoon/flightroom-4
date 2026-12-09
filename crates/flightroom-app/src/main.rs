@@ -7,6 +7,7 @@ mod config;
 mod cull;
 mod develop;
 mod export_dialog;
+mod gearui;
 mod icons;
 mod images;
 mod library_view;
