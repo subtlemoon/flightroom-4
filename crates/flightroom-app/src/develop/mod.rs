@@ -2,6 +2,8 @@
 //! (the same pipeline as 3.x, pixel for pixel), Lightroom's panels on the
 //! right, and the edits saved to the sidecar as 3.x writes them.
 
+pub mod copy;
+mod copyui;
 mod engine;
 mod grade;
 mod masking;
@@ -145,6 +147,7 @@ pub struct Develop {
     denoise_wanted: bool,
     gr: grade::Grade,
     rt: retouch::Rt,
+    cp: copyui::Cp,
 }
 
 impl Develop {
@@ -182,6 +185,7 @@ impl Develop {
             denoise_wanted: false,
             gr: grade::Grade::default(),
             rt: retouch::Rt::default(),
+            cp: Default::default(),
         }
     }
 
@@ -572,6 +576,7 @@ impl Develop {
             self.start_denoise(&ctx);
         }
         self.download_dialog(&ctx);
+        self.copy_frame(&ctx, sh);
         if self.dn_run.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -644,6 +649,19 @@ impl Develop {
         let ctx = ui.ctx().clone();
         let ev = ui.input(|i| i.events.clone());
         for e in ev {
+            if !self.rt.on {
+                match e {
+                    egui::Event::Copy => {
+                        self.open_copy();
+                        continue;
+                    }
+                    egui::Event::Paste(_) => {
+                        self.paste();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if self.rt.on {
                 // Space: held, the hand; tapped, zoom.
                 if let egui::Event::Key { key: Key::Space, pressed, repeat: false, .. } = e {
@@ -683,6 +701,7 @@ impl Develop {
                 Key::Z if modifiers.command && !modifiers.shift => self.step_undo(true),
                 Key::Z if modifiers.command && modifiers.shift => self.step_undo(false),
                 Key::Y if modifiers.command => self.step_undo(false),
+                Key::A if modifiers.command => self.pick_all(),
                 Key::M if !modifiers.command && !modifiers.shift => {
                     self.mk.on = !self.mk.on;
                     self.rt.on = false;
@@ -966,6 +985,8 @@ impl Develop {
                 let mut b = Settings::defaults(o.as_shot, "adobe");
                 b.crop = o.s.crop;
                 b
+            } else if let Some(h) = &self.cp.hover {
+                copy::apply_to(&o.s, h, Some(o.as_shot))
             } else {
                 o.s.clone()
             };
@@ -1101,6 +1122,21 @@ impl Develop {
                     egui::Frame::new()
                         .inner_margin(egui::Margin { left: 16, right: 16, top: 10, bottom: 12 })
                         .show(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.grade_ui(ui)));
+                }
+                let open = self.sections.contains("presets");
+                if panels::header(ui, "Presets", open, false).0 {
+                    if open {
+                        self.sections.remove("presets");
+                    } else {
+                        self.sections.insert("presets");
+                    }
+                }
+                if open {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 12 })
+                        .show(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.presets_ui(ui)));
+                } else {
+                    self.presets_closed();
                 }
                 for sec in SECTIONS {
                     let edited = self
@@ -1608,6 +1644,9 @@ impl Develop {
         let n = self.list.len();
         let cur = self.cur;
         let mut clicked = None;
+        let mut menu_on = None;
+        let mut cells = Vec::new();
+        let picked = self.cp.picked.clone();
         let mut area = egui::ScrollArea::horizontal().auto_shrink([false, false]);
         if std::mem::take(&mut self.scroll_strip) {
             let w = ui.available_width();
@@ -1648,6 +1687,8 @@ impl Develop {
                 }
                 let border = if k == cur {
                     ACCENT
+                } else if picked.contains(&p.id) {
+                    TEXT2
                 } else if resp.hovered() {
                     LINE2
                 } else {
@@ -1660,12 +1701,26 @@ impl Develop {
                     egui::StrokeKind::Inside,
                 );
                 if resp.clicked() {
-                    clicked = Some(k);
+                    clicked = Some((k, ui.input(|i| i.modifiers)));
                 }
+                if resp.secondary_clicked() {
+                    menu_on = Some(k);
+                }
+                cells.push(resp);
             }
         });
-        if let Some(k) = clicked {
+        for r in &cells {
+            r.context_menu(|ui| self.strip_menu(ui));
+        }
+        // A right-click outside the picked photos makes that photo the current one first.
+        if let Some(k) = menu_on.filter(|&k| k != cur && !picked.contains(&self.list[k].id)) {
+            self.cp.picked.clear();
             self.go(sh, &ctx, k as isize);
+        }
+        if let Some((k, m)) = clicked {
+            if self.strip_click(k, m) {
+                self.go(sh, &ctx, k as isize);
+            }
         }
     }
 }

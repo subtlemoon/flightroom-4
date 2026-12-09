@@ -249,7 +249,7 @@ impl Masking {
     }
 }
 
-fn base36(mut n: u64) -> String {
+pub(super) fn base36(mut n: u64) -> String {
     let d = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut out = Vec::new();
     loop {

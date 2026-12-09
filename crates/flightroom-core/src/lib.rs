@@ -14,3 +14,4 @@ pub mod psdwrite;
 pub mod library;
 pub mod catalog;
 pub mod autorate;
+pub mod webstore;

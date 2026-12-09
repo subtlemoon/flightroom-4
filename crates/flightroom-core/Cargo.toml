@@ -20,6 +20,7 @@ avif-decode = { version = "3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "tiff", "webp", "bmp", "gif", "rayon"] }
 base64 = "0.22"
 sha1 = "0.10"
+rusty-leveldb = "4"
 hex = "0.4"
 
 [dev-dependencies]

@@ -53,11 +53,17 @@ impl Shared {
     pub fn save_develop(&mut self, sidecar: String, x: flightroom_engine::save::Xmp) {
         let _ = self.writes.send(Write::Develop(PathBuf::from(sidecar), x));
     }
+    /// Pasted settings or a preset for a photo that isn't open: put on its
+    /// sidecar as it is when the write comes up, after any edit already waiting.
+    pub fn paste_develop(&mut self, sidecar: String, part: serde_json::Map<String, serde_json::Value>) {
+        let _ = self.writes.send(Write::Paste(PathBuf::from(sidecar), part));
+    }
 }
 
 enum Write {
     Rate(Photo, i32),
     Develop(PathBuf, flightroom_engine::save::Xmp),
+    Paste(PathBuf, serde_json::Map<String, serde_json::Value>),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -98,6 +104,10 @@ impl App {
                             .map(|e| format!("Couldn't save the stars of {}: {e}", p.label())),
                         Write::Develop(path, x) => p2
                             .edit_sidecar(path, |old| flightroom_engine::save::apply(old, x))
+                            .err()
+                            .map(|e| format!("Couldn't save the edit: {e}")),
+                        Write::Paste(path, part) => p2
+                            .edit_sidecar(path, |old| crate::develop::copy::paste_into_sidecar(old, part))
                             .err()
                             .map(|e| format!("Couldn't save the edit: {e}")),
                     };
@@ -602,6 +612,16 @@ mod shots {
             settle(&mut h);
         }
         save(&mut h, "develop-edited");
+        h.state_mut().develop.test_copy(0);
+        settle(&mut h);
+        save(&mut h, "develop-copy");
+        h.key_press(egui::Key::Enter);
+        settle(&mut h);
+        h.state_mut().develop.test_copy(1);
+        for _ in 0..3 {
+            settle(&mut h);
+        }
+        save(&mut h, "develop-pasted");
 
         h.key_press(egui::Key::Space);
         for _ in 0..4 {
