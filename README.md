@@ -1,4 +1,4 @@
-# Flightroom 4.0 (testing)
+# Flightroom 4.0
 
 The all-Rust rebuild of Flightroom, kept apart from the 3.x app so nothing
 here starts Flightroom's builds or releases. Plan:
@@ -104,6 +104,27 @@ crop tool on the photo, JPEG/HEIC/PSD files, export.
   (3.x's) writes the file, Flightroom's own layers kept beside Photoshop's.
 - Headless checks: `retouch_shots` (FR4_SHOOT) and `psd_shots` (FR4_RETOUCH,
   FR4_PICK_FILE: a Photoshop file to open).
+
+## Stage 6: the rest, and the beta (4.0.0-beta.1)
+
+- Export (`export_dialog.rs`, engine `export.rs`): JPEG, TIFF or PNG with Exif,
+  one photo or many, on the Develop engine's thread.
+- Looks (engine `looks.rs`): the built-in looks and your own `.cube` files
+  (3.x's looks folder when it exists). Parity cases `7451-look-*`.
+- Copy/paste settings and presets (`develop/copy.rs`, `develop/copyui.rs`); 3.x's
+  presets are read once from its WebView2 storage (`flightroom-core/src/webstore.rs`).
+- Gear (`gearui.rs`, core `gear.rs`, `compat.rs`): My Gear, Catalog, News,
+  groups and kits with the compatibility report, same answers as 3.x for 309
+  recorded kits (`tests/gear_parity.rs`). 3.x's gear, groups and kits carry over.
+- Updates (`updater.rs`): 4.0 reads `latest.json` from the `flightroom-4`
+  prerelease of the public Flightroom repo, downloads the installer in the
+  background, checks its SHA-256 and installs it silently when the app closes
+  (or with Restart now). Every build here makes `latest.json` beside the
+  installer; copying both to that prerelease publishes an update. 3.x never
+  reads that prerelease.
+- Review: AI outlines only move while working or pointed at, so an idle window
+  never redraws; Develop lets go of its photo after 2 minutes on another page.
+  Check: `idle` (FR4_HOME, FR4_SHOOT) and the engine's `opens_stay_flat`.
 
 ## Proving it matches 3.x
 
