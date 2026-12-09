@@ -1,6 +1,9 @@
-# Builds the Windows installer of the 4.0 preview on every push to main (or by hand).
-# It's kept as a build artifact and a draft-free prerelease; nothing installs it by itself.
-name: Build 4.0 preview
+# Builds the Windows installer of 4.0 on every push to main (or by hand).
+# It's kept as a build artifact and a prerelease of this private repo, with the
+# latest.json the app's updater reads. Nothing installs it by itself: an update
+# reaches installed apps only once its installer and latest.json are copied to
+# the "flightroom-4" prerelease of the public Flightroom repo.
+name: Build 4.0
 
 on:
   push:
@@ -36,15 +39,20 @@ jobs:
           & $iscc installer\flightroom4.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
           "FR4_VERSION=$v" >> $env:GITHUB_ENV
+          $exe = Get-ChildItem out\*.exe | Select-Object -First 1
+          $sha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          @{ version = $v; file = $exe.Name; sha256 = $sha } | ConvertTo-Json -Compress | Set-Content -NoNewline -Encoding utf8NoBOM out\latest.json
           Get-ChildItem out
       - uses: actions/upload-artifact@v6
         with:
-          name: flightroom-4-preview-${{ env.FR4_VERSION }}
-          path: out/*.exe
+          name: flightroom-4-${{ env.FR4_VERSION }}
+          path: |
+            out/*.exe
+            out/latest.json
       - name: Prerelease
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v${FR4_VERSION}-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" out/*.exe --repo "$GITHUB_REPOSITORY" --prerelease --title "4.0 preview ${FR4_VERSION} (build ${GITHUB_RUN_NUMBER})" --notes "Opt-in preview. Installs next to Flightroom 3.x and never changes it."
+          gh release create "$tag" out/*.exe out/latest.json --repo "$GITHUB_REPOSITORY" --prerelease --title "4.0 ${FR4_VERSION} (build ${GITHUB_RUN_NUMBER})" --notes "Opt-in. Installs next to Flightroom 3.x and never changes it."

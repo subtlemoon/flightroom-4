@@ -84,6 +84,7 @@ pub struct App {
     gear: crate::gearui::GearUi,
     /// Settings' AI card, filled on a worker thread (checking the models can reach the network).
     ai_status: Arc<std::sync::Mutex<Option<flightroom_ai::Status>>>,
+    updates: crate::updater::Updater,
 }
 
 impl App {
@@ -160,6 +161,11 @@ impl App {
             develop: Develop::new(ai),
             gear: crate::gearui::GearUi::new(&cc.egui_ctx),
             ai_status: Default::default(),
+            updates: {
+                let u = crate::updater::Updater::default();
+                u.start(&cc.egui_ctx);
+                u
+            },
         }
     }
 
@@ -213,7 +219,7 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.label(widgets::faint(format!(
-                        "Preview {}",
+                        "Version {}",
                         env!("CARGO_PKG_VERSION")
                     )));
                     ui.add_space(4.0);
@@ -326,6 +332,28 @@ impl App {
         )));
     }
 
+    fn updates_card(&mut self, ui: &mut Ui) {
+        let st = self.updates.status();
+        ui.label(widgets::dim(format!("You have version {}. 4.0 updates on its own, separate from Flightroom 3.x.", env!("CARGO_PKG_VERSION"))));
+        if !st.message.is_empty() {
+            ui.add_space(4.0);
+            ui.label(widgets::faint(&st.message));
+        }
+        if matches!(st.state.as_str(), "checking" | "downloading") {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let busy = matches!(st.state.as_str(), "checking" | "downloading");
+            if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, "Check now")).inner.clicked() {
+                self.updates.check(ui.ctx());
+            }
+            if st.state == "ready" && widgets::button(ui, "Restart now").clicked() && self.updates.install(true) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
+
     fn settings(&mut self, ui: &mut Ui) {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(40, 32))).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -367,10 +395,12 @@ impl App {
             ui.add_space(12.0);
             card(ui, "AI", |ui| self.ai_card(ui));
             ui.add_space(12.0);
-            card(ui, "About this preview", |ui| {
-                ui.label(widgets::dim("Flightroom 4.0 is the all-Rust rebuild. This preview has the Library, Culling, Develop (RAW files, JPEG, PNG, HEIC and Photoshop files) with masks and AI, and Retouch with its tools, layers, filters, layer styles and Photoshop documents. Looks, Export and Settings' last pieces come next."));
+            card(ui, "Updates", |ui| self.updates_card(ui));
+            ui.add_space(12.0);
+            card(ui, "About Flightroom 4.0", |ui| {
+                ui.label(widgets::dim(format!("Version {}. Flightroom 4.0 is the all-Rust rebuild: Library, Culling, Develop with masks, looks, presets and AI, Retouch with layers and Photoshop documents, Export, and your gear.", env!("CARGO_PKG_VERSION"))));
                 ui.add_space(4.0);
-                ui.label(widgets::dim("It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars in your sidecars."));
+                ui.label(widgets::dim("It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars and edits in your sidecars."));
                 ui.add_space(4.0);
                 ui.label(widgets::faint(format!("Its files: {}", config::data_dir().display())));
             });
@@ -398,6 +428,11 @@ fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
 }
 
 impl eframe::App for App {
+    /// A downloaded update installs silently once the window has closed.
+    fn on_exit(&mut self) {
+        self.updates.install(false);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sh.images.poll(&ctx);
@@ -711,6 +746,11 @@ mod shots {
             std::thread::sleep(Duration::from_millis(60));
         }
         save(&mut h, "gear-detail");
+        h.state_mut().switch(Tab::Settings);
+        for _ in 0..3 {
+            h.step();
+        }
+        save(&mut h, "settings");
     }
 
     /// Export: FR4_HOME FR4_SHOOT (a folder with one subfolder of photos) FR4_SHOTS.
