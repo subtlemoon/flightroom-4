@@ -339,9 +339,11 @@ fn hue_color(h: f32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
 }
 
-/// The moving rainbow outline every AI control has (3.x .ai-glow).
+/// The rainbow outline every AI control has (3.x .ai-glow). It only moves while
+/// the AI works or the pointer is on it, so an idle window never redraws for it.
 pub fn ai_ring(ui: &Ui, r: Rect, busy: bool) {
-    let t = ui.input(|i| i.time) as f32 * if busy { 0.6 } else { 0.15 };
+    let moving = busy || ui.rect_contains_pointer(r);
+    let t = if moving { ui.input(|i| i.time) as f32 * if busy { 0.6 } else { 0.15 } } else { 0.0 };
     let p = ui.painter();
     let n = 64;
     let pts: Vec<Pos2> = (0..=n)
@@ -366,8 +368,9 @@ pub fn ai_ring(ui: &Ui, r: Rect, busy: bool) {
             Stroke::new(1.5, hue_color(i as f32 / n as f32 + t, 220)),
         );
     }
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(40));
+    if moving {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+    }
 }
 
 impl Develop {

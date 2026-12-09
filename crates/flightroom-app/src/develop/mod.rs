@@ -148,6 +148,8 @@ pub struct Develop {
     gr: grade::Grade,
     rt: retouch::Rt,
     cp: copyui::Cp,
+    /// The photo was let go of while away from Develop: open it again on return.
+    released: bool,
 }
 
 impl Develop {
@@ -186,6 +188,7 @@ impl Develop {
             gr: grade::Grade::default(),
             rt: retouch::Rt::default(),
             cp: Default::default(),
+            released: false,
         }
     }
 
@@ -227,8 +230,47 @@ impl Develop {
         }
     }
 
+    #[cfg(test)]
+    pub fn has_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     pub fn has_photo(&self) -> bool {
         !self.list.is_empty()
+    }
+
+    /// Lets go of the open photo and everything drawn for it (memory on the
+    /// graphics card and in RAM), after a while away from Develop. It opens
+    /// again when Develop is shown. Not while something is still working on it
+    /// (then it answers false: try again later).
+    pub fn release(&mut self) -> bool {
+        if self.open.is_none() && self.loading.is_none() {
+            return true;
+        }
+        let working = self.loading.is_some()
+            || self.dn_run.is_some()
+            || self.denoise_wanted
+            || self.grade_working()
+            || self.mk.busy.is_some()
+            || self.save_at.is_some()
+            || self.doc_at.is_some()
+            || self.doc_saving
+            || self.export.is_some();
+        let Some(e) = self.engine.as_ref() else { return true };
+        if working {
+            return false;
+        }
+        e.send(Job::Release);
+        self.open = None;
+        self.shown = None;
+        self.sent = None;
+        self.zoom = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.mk.photo_changed();
+        self.grade_photo_changed();
+        self.released = true;
+        true
     }
 
     /// The Export dialog, for the photo on screen (with its settings as they are now) or the others shown.
@@ -536,6 +578,9 @@ impl Develop {
 
     pub fn ui(&mut self, ui: &mut Ui, sh: &mut Shared) {
         let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.released) {
+            self.load(&ctx);
+        }
         self.take(sh, &ctx);
         // A Retouch document: written into 2.5 s after the last change (rtdocs.jsx useAutosave).
         if let Some(at) = self.doc_at {

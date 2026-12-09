@@ -138,6 +138,10 @@ impl Develop {
         self.gr.last = None;
     }
 
+    pub(super) fn grade_working(&self) -> bool {
+        self.gr.busy.is_some() || self.gr.run.is_some()
+    }
+
     pub(super) fn grade_cancel(&mut self) {
         self.gr.run = None;
         self.gr.busy = None;

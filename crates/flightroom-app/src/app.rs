@@ -85,7 +85,12 @@ pub struct App {
     /// Settings' AI card, filled on a worker thread (checking the models can reach the network).
     ai_status: Arc<std::sync::Mutex<Option<flightroom_ai::Status>>>,
     updates: crate::updater::Updater,
+    /// Left Develop at (its photo is let go of after RELEASE_AFTER away).
+    away: Option<std::time::Instant>,
 }
+
+/// How long Develop keeps its photo while you're on another page.
+const RELEASE_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -166,6 +171,7 @@ impl App {
                 u.start(&cc.egui_ctx);
                 u
             },
+            away: None,
         }
     }
 
@@ -242,6 +248,10 @@ impl App {
     fn switch(&mut self, t: Tab) {
         if self.tab == Tab::Develop && t != Tab::Develop {
             self.develop.flush(&mut self.sh);
+            self.away = Some(std::time::Instant::now());
+        }
+        if t == Tab::Develop {
+            self.away = None;
         }
         if t == Tab::Develop && !self.develop.has_photo() {
             if let Some(Action::Develop { list, at }) = self.cull.develop_list() {
@@ -462,6 +472,16 @@ impl eframe::App for App {
                 }
             }
         }
+        if let Some(t) = self.away.filter(|_| self.tab != Tab::Develop) {
+            let left = RELEASE_AFTER.saturating_sub(t.elapsed());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            } else if self.develop.release() {
+                self.away = None;
+            } else {
+                self.away = Some(std::time::Instant::now() - RELEASE_AFTER + std::time::Duration::from_secs(10));
+            }
+        }
         match self.sh.pending.take() {
             Some(Action::Cull { folder, id }) => {
                 self.switch(Tab::Cull);
@@ -533,6 +553,23 @@ pub fn pick_folder_titled(title: &str) -> Option<String> {
 mod shots {
     use super::*;
 
+    fn rss_mb() -> u64 {
+        #[cfg(target_os = "linux")]
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // Memory freed but kept by the allocator doesn't count.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            malloc_trim(0)
+        };
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .unwrap_or(0)
+            / 1024
+    }
+
     fn settle(h: &mut egui_kittest::Harness<'_, App>) {
         for _ in 0..80 {
             h.step();
@@ -592,6 +629,66 @@ mod shots {
         }
         settle(&mut h);
         save(&mut h, "cull-by-subject");
+    }
+
+    /// Nothing redraws by itself once a page has settled (FR4_HOME FR4_SHOOT = a folder of photos).
+    #[test]
+    #[ignore]
+    fn idle() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440.0, 900.0))
+            .with_accessibility_check(false)
+            .wgpu()
+            .build_eframe(|cc| App::new(cc));
+        let mut bad = Vec::new();
+        let mut check = |h: &mut egui_kittest::Harness<'_, App>, page: &str| {
+            settle(h);
+            h.step();
+            let d = h.output().viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+            let causes = h.ctx.repaint_causes();
+            println!("{page}: next redraw in {d:?} {causes:?}, RAM {} MB, GPU pictures {} MB", rss_mb(), h.state().sh.images.gpu_bytes() / 1_000_000);
+            if d < Duration::from_secs(2) {
+                bad.push(format!("{page}: {d:?} {causes:?}"));
+            }
+        };
+        check(&mut h, "library");
+        h.state_mut().switch(Tab::Cull);
+        check(&mut h, "cull-home");
+        {
+            let app = h.state_mut();
+            app.cull.open(&mut app.sh, &shoot, None);
+        }
+        check(&mut h, "cull");
+        h.key_press(egui::Key::D);
+        check(&mut h, "develop");
+        // Going through the photos many times must not keep growing.
+        for round in 0..std::env::var("FR4_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(4) {
+            for k in [egui::Key::ArrowRight, egui::Key::ArrowRight, egui::Key::ArrowLeft, egui::Key::ArrowLeft] {
+                h.key_press(k);
+                for _ in 0..25 {
+                    h.step();
+                    std::thread::sleep(Duration::from_millis(60));
+                    // As the real window: what each frame changed goes to the graphics card.
+                    let _ = h.render();
+                }
+            }
+            println!("develop round {round}: RAM {} MB, egui textures {}, threads {}", rss_mb(), h.ctx.tex_manager().read().allocated().count(), std::fs::read_dir("/proc/self/task").unwrap().count());
+        }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+        check(&mut h, "retouch");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+        h.state_mut().switch(Tab::Gear);
+        check(&mut h, "gear");
+        assert!(h.state_mut().develop.release());
+        check(&mut h, "gear, Develop let go");
+        h.state_mut().switch(Tab::Develop);
+        check(&mut h, "develop again");
+        assert!(h.state().develop.has_open(), "the photo opens again");
+        h.state_mut().switch(Tab::Gear);
+        h.state_mut().switch(Tab::Settings);
+        check(&mut h, "settings");
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

@@ -417,7 +417,7 @@ pub fn noise_model(w: usize, h: usize, data: &[u16], wb: [f64; 3], cam: [f32; 9]
                 let dr = ar - ya - (cr - yc);
                 let db = ab - ya - (cb - yc);
                 let d = dr * dr + db * db;
-                if d == d && d != f64::INFINITY {
+                if !d.is_nan() && d != f64::INFINITY {
                     bins[k as usize].push(d as f32);
                 }
             }

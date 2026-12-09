@@ -81,6 +81,8 @@ pub enum Job {
     SaveDoc { id: String, s: Box<Settings> },
     /// A developed picture (full size, uncropped settings as given) as a new Retouch document.
     ToDocument { id: String, s: Box<Settings>, name: String },
+    /// Away from Develop for a while: lets go of the photo and the pictures made for it.
+    Release,
     /// AI Denoise finished (from its own thread).
     Denoised {
         id: String,
@@ -394,6 +396,12 @@ fn run(
         }
         for j in rest {
             match j {
+                Job::Release => {
+                    photo = None;
+                    last_part = None;
+                    doc_cache.clear();
+                    ren = Renderer::new(gpu, false);
+                }
                 Job::Ai { id, s, task } => {
                     let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
                         continue;
@@ -1149,6 +1157,81 @@ fn set_orientation_upright(tiff: &mut [u8]) {
             let one = if le { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() };
             tiff[e + 8] = one[0];
             tiff[e + 9] = one[1];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rss_mb() -> u64 {
+        #[cfg(target_os = "linux")]
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            malloc_trim(0)
+        };
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .unwrap_or(0)
+            / 1024
+    }
+
+    /// Opening photos again and again keeps memory flat (FR4_SHOOT = a folder of photos; FR4_DRAW=1 also draws).
+    #[test]
+    #[ignore]
+    fn opens_stay_flat() {
+        let dir = std::env::var("FR4_SHOOT").unwrap();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x != "xmp")).collect();
+        files.sort();
+        let ai = Arc::new(Ai::new(std::env::temp_dir().join("fr4-no-models")));
+        let e = Engine::start(egui::Context::default(), ai, DenoiseDirs { write: std::env::temp_dir().join("fr4-dn"), read: vec![] });
+        let draw = std::env::var("FR4_DRAW").is_ok();
+        for round in 0..8 {
+            for (i, f) in files.iter().enumerate() {
+                let id = format!("{i}");
+                e.send(Job::Open { id: id.clone(), path: f.clone(), sidecar: None });
+                let s = loop {
+                    match e.rx.recv().unwrap() {
+                        Done::Opened(o) => break Some(o.settings.clone()),
+                        Done::Failed { err, .. } => panic!("{err}"),
+                        _ => {}
+                    }
+                };
+                if draw {
+                    e.send(Job::Draw { gen: 1, id, s: Box::new(s.unwrap()), w: 1200, h: 800, place: Place::Fit, view: None });
+                    loop {
+                        if let Done::Drawn { .. } = e.rx.recv().unwrap() {
+                            break;
+                        }
+                    }
+                }
+            }
+            println!("round {round}: RAM {} MB", rss_mb());
+        }
+        // The same photo drawn again and again with changes.
+        e.send(Job::Open { id: "x".into(), path: files[0].clone(), sidecar: None });
+        let s = loop {
+            if let Done::Opened(o) = e.rx.recv().unwrap() {
+                break o.settings.clone();
+            }
+        };
+        for round in 0..6 {
+            for i in 0..16 {
+                let mut s = s.clone();
+                s.set("exposure", (i % 2) as f64 * 0.5);
+                e.send(Job::Draw { gen: 1, id: "x".into(), s: Box::new(s), w: 1200, h: 800, place: Place::Fit, view: None });
+                loop {
+                    if let Done::Drawn { .. } = e.rx.recv().unwrap() {
+                        break;
+                    }
+                }
+            }
+            println!("redraw round {round}: RAM {} MB", rss_mb());
         }
     }
 }
