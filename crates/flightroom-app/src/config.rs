@@ -37,6 +37,18 @@ pub fn models_dir() -> PathBuf {
     data_dir().join("ai")
 }
 
+/// Your looks (.cube files): 3.x's looks folder when it has one (shared), else 4.0's own.
+pub fn looks_dir() -> PathBuf {
+    if std::env::var("FR4_HOME").is_err() {
+        if let Some(old) = dirs::data_local_dir().map(|d| d.join(OLD_ID).join("looks")) {
+            if old.is_dir() {
+                return old;
+            }
+        }
+    }
+    data_dir().join("looks")
+}
+
 /// AI Denoise results: 4.0 writes its own, and finds 3.x's too.
 pub fn denoise_dirs() -> (PathBuf, Vec<PathBuf>) {
     let mine = data_dir().join("denoise");

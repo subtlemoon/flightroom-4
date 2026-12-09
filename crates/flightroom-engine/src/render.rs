@@ -375,6 +375,9 @@ pub struct Renderer<'g> {
     color: Option<Color>,
     curve_key: Option<String>,
     hue_key: Option<Vec<f64>>,
+    /// The look in the hue texture's lower rows, and its size (0: none).
+    look_key: Option<usize>,
+    look_n: f64,
     lum_sorted: Option<Vec<f32>>,
     /// The guide as another graphics chip read it (comparing with 3.x: its read-back stands in for this chip's).
     pub guide_read: Option<Vec<f32>>,
@@ -437,6 +440,8 @@ impl<'g> Renderer<'g> {
             color: None,
             curve_key: None,
             hue_key: None,
+            look_key: None,
+            look_n: 0.0,
             lum_sorted: None,
             guide_read: None,
             air_y: None,
@@ -839,9 +844,6 @@ impl<'g> Renderer<'g> {
 
     /// Everything a render of these settings measures.
     pub fn prepare(&mut self, info: &Info, s: &Settings) -> Result<(), String> {
-        if !s.look.is_empty() {
-            return Err("looks aren't drawn by 4.0 yet".into());
-        }
         self.update_guide(info, s);
         self.masks = crate::masks::shown(&s.masks).into_iter().cloned().collect();
         self.measure(s);
@@ -867,6 +869,17 @@ impl<'g> Renderer<'g> {
             self.upload(&self.hue_tex, 0, 0, HUE_SIZE as u32, 1, &t);
             self.hue_key = Some(h);
         }
+        // The look's table sits in the rows below (looks.rs).
+        let t = crate::looks::look_table(&s.look);
+        if let Some(t) = &t {
+            let k = Arc::as_ptr(t) as usize;
+            if self.look_key != Some(k) {
+                let (rows, data) = crate::looks::pack_look(t);
+                self.upload(&self.hue_tex, 0, 1, crate::looks::LOOK_W as u32, rows as u32, &data);
+                self.look_key = Some(k);
+            }
+        }
+        self.look_n = t.map_or(0.0, |t| t.n as f64);
     }
 
     pub fn render(&mut self, info: &Info, s: &Settings, geo: &Geometry, frame: &Frame, out2frame: &Mat, target: &Target) -> Result<(), String> {
@@ -958,7 +971,7 @@ impl<'g> Renderer<'g> {
             })),
             ("uCurve", Uv::T(&self.curve_tex)),
             ("uHue", Uv::T(&self.hue_tex)),
-            ("uLook", v([0.0, s.or("lookAmount", 100.0) / 100.0])),
+            ("uLook", v([self.look_n, s.or("lookAmount", 100.0) / 100.0])),
             ("uOut2Ori", Uv::W(gl_mat(out2ori))),
             ("uOri2Photo", Uv::W(gl_mat(&geo.oriented_to_photo()))),
             ("uOriCenter", v([cx, cy])),

@@ -122,7 +122,10 @@ impl App {
             failed,
             rated: Vec::new(),
             pending: None,
-            ai: Arc::new(flightroom_ai::Ai::new(config::models_dir())),
+            ai: {
+                flightroom_engine::looks::set_dir(config::looks_dir());
+                Arc::new(flightroom_ai::Ai::new(config::models_dir()))
+            },
             done: Vec::new(),
         };
         let library = Library::new(&mut sh);
@@ -590,6 +593,8 @@ mod shots {
                 s.set("exposure", 0.7);
                 s.set("contrast", 25.0);
                 s.set("vibrance", 30.0);
+                s.look = "fr:warm-film".into();
+                s.set("lookAmount", 70.0);
             },
             true,
         );
@@ -597,6 +602,7 @@ mod shots {
             settle(&mut h);
         }
         save(&mut h, "develop-edited");
+
         h.key_press(egui::Key::Space);
         for _ in 0..4 {
             settle(&mut h);

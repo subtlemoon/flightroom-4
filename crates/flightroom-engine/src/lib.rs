@@ -4,6 +4,7 @@ pub mod compose;
 pub mod export;
 pub mod gpu;
 pub mod info;
+pub mod looks;
 pub mod luts;
 pub mod masks;
 pub mod mood;

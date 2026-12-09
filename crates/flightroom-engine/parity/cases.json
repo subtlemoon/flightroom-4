@@ -112,6 +112,22 @@
   }
  },
  {
+  "name": "7451-look-warm",
+  "photo": "JWL_7451",
+  "set": {
+   "look": "fr:warm-film",
+   "lookAmount": 70
+  }
+ },
+ {
+  "name": "7451-look-mono",
+  "photo": "JWL_7451",
+  "set": {
+   "look": "fr:mono-classic",
+   "exposure": 0.3
+  }
+ },
+ {
   "name": "9251-portrait",
   "photo": "IMG_9251",
   "set": {

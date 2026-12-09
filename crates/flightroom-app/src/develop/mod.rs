@@ -1230,6 +1230,8 @@ impl Develop {
             o.s.tone_map.clone(),
         );
         let as_shot = o.as_shot;
+        let look = o.s.look.clone();
+        let mut look_pick = None;
         egui::Grid::new("dev-basic")
             .num_columns(2)
             .spacing([12.0, 8.0])
@@ -1253,6 +1255,9 @@ impl Develop {
                             ui.selectable_value(&mut profile, k.to_string(), l);
                         }
                     });
+                ui.end_row();
+                ui.label(widgets::dim("Look"));
+                look_pick = look_picker(ui, &look);
                 ui.end_row();
                 ui.label(widgets::dim("WB"));
                 egui::ComboBox::from_id_salt("dev-wb")
@@ -1294,6 +1299,31 @@ impl Develop {
                 },
                 true,
             );
+        }
+        match look_pick {
+            Some(LookPick::Set(id)) => self.change(|s| s.look = id, true),
+            Some(LookPick::Add) => {
+                #[cfg(windows)]
+                let picked = rfd::FileDialog::new().set_title("Add a look (.cube file)").add_filter("Look (.cube)", &["cube", "CUBE"]).pick_file();
+                #[cfg(not(windows))]
+                let picked = std::env::var_os("FR4_PICK_FILE").map(std::path::PathBuf::from);
+                if let Some(p) = picked {
+                    match flightroom_engine::looks::import(&p) {
+                        Ok(id) => self.change(|s| s.look = id, true),
+                        Err(e) => self.error = Some(format!("Couldn't add that look: {e}")),
+                    }
+                }
+            }
+            Some(LookPick::Folder) => {
+                if let Some(d) = flightroom_engine::looks::dir() {
+                    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                    let _ = std::process::Command::new(opener).arg(d).spawn();
+                }
+            }
+            None => {}
+        }
+        if !self.open.as_ref().unwrap().s.look.is_empty() {
+            self.slider_row(ui, "lookAmount", "Look amount", 1.0, 0, true);
         }
         if wb != self.open.as_ref().unwrap().s.wb {
             self.change(
@@ -1754,6 +1784,52 @@ fn section_keys(id: &str) -> Vec<String> {
     v
 }
 
+enum LookPick {
+    Set(String),
+    Add,
+    Folder,
+}
+
+/// Basic > Look: None, the built-in looks by group, your .cube looks, and adding one.
+fn look_picker(ui: &mut Ui, look: &str) -> Option<LookPick> {
+    use flightroom_engine::looks;
+    let mut pick = None;
+    let missing = !look.is_empty() && looks::look_table(look).is_none();
+    let shown = if missing { format!("{} (missing)", looks::look_name(look)) } else { looks::look_name(look) };
+    egui::ComboBox::from_id_salt("dev-look").width(180.0).selected_text(shown).show_ui(ui, |ui| {
+        if ui.selectable_label(look.is_empty(), "None").clicked() {
+            pick = Some(LookPick::Set(String::new()));
+        }
+        for group in ["Color", "B&W"] {
+            ui.separator();
+            ui.label(egui::RichText::new(group).size(11.0).color(MUTED));
+            for (id, name, _, _) in looks::BUILTIN_LOOKS.iter().filter(|b| b.2 == group) {
+                if ui.selectable_label(look == *id, *name).clicked() {
+                    pick = Some(LookPick::Set(id.to_string()));
+                }
+            }
+        }
+        let mine = looks::user_looks();
+        if !mine.is_empty() {
+            ui.separator();
+            ui.label(egui::RichText::new("Your looks").size(11.0).color(MUTED));
+            for (id, name) in mine {
+                if ui.selectable_label(look == id, name).clicked() {
+                    pick = Some(LookPick::Set(id));
+                }
+            }
+        }
+        ui.separator();
+        if ui.selectable_label(false, "Add a .cube file…").clicked() {
+            pick = Some(LookPick::Add);
+        }
+        if ui.selectable_label(false, "Open looks folder").clicked() {
+            pick = Some(LookPick::Folder);
+        }
+    });
+    pick
+}
+
 fn section_edited(s: &Settings, id: &str, as_shot: TempTint) -> bool {
     let d = Settings::defaults(as_shot, &s.profile);
     let numbers = section_keys(id)
@@ -1762,7 +1838,7 @@ fn section_edited(s: &Settings, id: &str, as_shot: TempTint) -> bool {
         .any(|k| (s.g(k) - d.g(k)).abs() > 1e-9);
     numbers
         || match id {
-            "basic" => s.profile != "adobe" || s.bw || s.tone_map != "none" || s.wb != "As Shot",
+            "basic" => s.profile != "adobe" || s.bw || s.tone_map != "none" || s.wb != "As Shot" || !s.look.is_empty(),
             "curve" => s.curves.iter().any(|c| *c != LINEAR_CURVE.to_vec()),
             "lens" => s.remove_ca || s.lens_profile,
             _ => false,
@@ -1780,6 +1856,7 @@ fn reset_section(s: &mut Settings, id: &str, as_shot: TempTint) {
             s.bw = false;
             s.tone_map = "none".into();
             s.wb = "As Shot".into();
+            s.look.clear();
         }
         "curve" => s.curves = d.curves.clone(),
         "lens" => {

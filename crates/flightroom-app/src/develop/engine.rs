@@ -713,7 +713,7 @@ fn open_photo(
     let Photo { raw, info, geo, .. } = &p;
     let denoised = !raw.rendered() && p.dn_file(dirs).1.is_some();
     let problem = ren.prepare(info, &settings).err().map(|_| {
-        "This photo has a creative profile (look), which 4.0 can't show yet. Edit it in 3.x for now.".to_string()
+        "4.0 can't show this photo's edits yet. Edit it in 3.x for now.".to_string()
     });
     let f = geo.frame(settings.crop.as_ref());
     let opened = Opened {
