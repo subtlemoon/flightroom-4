@@ -887,3 +887,268 @@ fn draw_view(
     }
     Ok((tw, th, rgba, [ew, eh]))
 }
+
+// --- Export (3.x export.jsx, export.js, develop.rs export_*) -----------------------------
+
+/// A photo to export, with its settings when they're newer than its sidecar (open in Develop).
+pub struct ExportItem {
+    pub photo: flightroom_core::library::Photo,
+    pub settings: Option<Box<Settings>>,
+}
+
+#[derive(Clone)]
+pub struct ExportOpts {
+    pub folder: PathBuf,
+    /// 0: full size.
+    pub long_edge: f64,
+    pub quality: u8,
+    pub replace: bool,
+}
+
+pub enum ExportMsg {
+    /// Photo i of n is being exported (`part`: how far, 0-1).
+    At { i: usize, name: String, part: f32 },
+    Finished { saved: Vec<PathBuf>, failed: Vec<String>, stopped: bool },
+}
+
+/// Exports photos as JPEGs on a thread (and graphics device) of its own.
+pub fn export_batch(items: Vec<ExportItem>, opts: ExportOpts, cancel: Arc<AtomicBool>, ctx: egui::Context) -> Receiver<ExportMsg> {
+    let (tx, rx) = channel();
+    let _ = std::thread::Builder::new().name("export".into()).spawn(move || {
+        let send = |m: ExportMsg| {
+            let _ = tx.send(m);
+            ctx.request_repaint();
+        };
+        let gpu = match Gpu::new(false).or_else(|_| Gpu::new(true)) {
+            Ok(g) => g,
+            Err(e) => {
+                send(ExportMsg::Finished { saved: Vec::new(), failed: vec![format!("No graphics: {e}")], stopped: false });
+                return;
+            }
+        };
+        let mut ren = Renderer::new(&gpu, false);
+        let (write, read) = crate::config::denoise_dirs();
+        let dirs = DenoiseDirs { write, read };
+        let doc = flightroom_engine::raster::document();
+        let (mut saved, mut failed) = (Vec::new(), Vec::new());
+        let n = items.len();
+        for (i, it) in items.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let name = it.photo.name.clone();
+            send(ExportMsg::At { i, name: name.clone(), part: 0.0 });
+            let r = export_one(&mut ren, gpu.max_tex, &it, &opts, &dirs, &cancel, &mut |part| {
+                let _ = tx.send(ExportMsg::At { i, name: name.clone(), part });
+            });
+            match r {
+                Ok(p) => saved.push(p),
+                Err(e) if e == "cancelled" => {}
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+            let _ = n;
+        }
+        flightroom_engine::raster::set_document(doc);
+        send(ExportMsg::Finished { saved, failed, stopped: cancel.load(Ordering::Relaxed) });
+    });
+    rx
+}
+
+fn export_one(ren: &mut Renderer, max_tex: u32, it: &ExportItem, o: &ExportOpts, dirs: &DenoiseDirs, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, String> {
+    let p = &it.photo;
+    let file = p.raw.clone().unwrap_or_else(|| flightroom_core::library::photo_file(&p.id).to_string());
+    let sidecar = flightroom_core::library::read_sidecar(std::path::Path::new(&p.sidecar)).ok().flatten();
+    let (mut ph, opened) = open_photo(ren, &p.id, std::path::Path::new(&file), sidecar.as_deref(), dirs)?;
+    if let Some(pr) = opened.problem.filter(|_| it.settings.is_none()) {
+        return Err(pr);
+    }
+    let mut s = it.settings.as_deref().cloned().unwrap_or(opened.settings);
+    // A Photoshop file never opened in Retouch: its layers as Photoshop has them.
+    if it.settings.is_none() {
+        if let Some((layers, _, changed)) = opened.psd {
+            if changed || s.layers.is_empty() {
+                s.layers = layers;
+            }
+        }
+    }
+    if let Some(src) = ph.source(s.g("aiDenoise"), dirs) {
+        ren.set_source(src);
+    }
+    let dn = ph.denoised.as_deref().filter(|_| ph.dn_shown > 0.0).map(|d| (d.as_slice(), ph.dn_shown as f32 / 100.0));
+    let mut last = None;
+    let mut parts = Parts { raw: &ph.raw, dn, last: &mut last };
+    let pic = export::export(ren, &ph.info, &s, o.long_edge, max_tex, &mut parts, |a, b| progress(a as f32 / b.max(1) as f32))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+    // The name: the photo's, "Copy N" for a virtual copy; numbered when taken unless replacing.
+    let name = match p.copy {
+        Some(c) => format!("{} Copy {c}", flightroom_core::photolib::base_of(&p.name)),
+        None => flightroom_core::photolib::base_of(&p.name).to_string(),
+    };
+    let safe: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+    std::fs::create_dir_all(&o.folder).map_err(|e| format!("Couldn't create {}: {e}", o.folder.display()))?;
+    let mut path = o.folder.join(format!("{safe}.jpg"));
+    let mut k = 2;
+    while !o.replace && path.exists() {
+        path = o.folder.join(format!("{safe}-{k}.jpg"));
+        k += 1;
+    }
+    let mut out = Vec::with_capacity(pic.rgb.len() / 4);
+    let mut enc = jpeg_encoder::Encoder::new(&mut out, o.quality.clamp(10, 100));
+    if o.quality >= 90 {
+        enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_4_4);
+    }
+    if let Some(exif) = camera_exif(std::path::Path::new(&file)) {
+        let _ = enc.add_app_segment(1, &exif);
+    }
+    enc.encode(&pic.rgb, pic.w as u16, pic.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+    drop(pic);
+    ph.denoised = None;
+    flightroom_core::library::atomic_write(&path, &out).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// The Exif block of the camera's own preview, marked upright (exports are
+/// already turned), so exports keep the camera, lens and exposure details.
+fn camera_exif(p: &std::path::Path) -> Option<Vec<u8>> {
+    use flightroom_core::photolib as lib;
+    let f = lib::FileSource::open(p).ok()?;
+    let info = lib::read_photo_info(&f, &lib::ext_of(&p.to_string_lossy()));
+    let from_preview = info.preview.and_then(|part| {
+        let head = lib::Source::get(&f, part.offset, (part.length.unwrap_or(256 * 1024) as usize).min(256 * 1024));
+        let seg = lib::jpeg_segments(&head).into_iter().find(|s| lib::is_exif(&head, s))?;
+        let mut exif = head[seg.data_start..seg.end].to_vec();
+        set_orientation_upright(&mut exif[6..]);
+        Some(exif)
+    });
+    // Some cameras (Nikon) put no Exif in their previews: one made from what the file says.
+    from_preview.or_else(|| (info.make.is_some() || info.model.is_some()).then(|| exif_from(&info)))
+}
+
+/// A small Exif block (camera, lens, exposure, time) from a photo's details.
+fn exif_from(i: &flightroom_core::photolib::PhotoInfo) -> Vec<u8> {
+    enum V {
+        Ascii(String),
+        Short(u16),
+        Long(u32),
+        Rational(u32, u32),
+    }
+    fn rational(x: f64) -> V {
+        if x <= 0.0 || !x.is_finite() {
+            return V::Rational(0, 1);
+        }
+        if x < 1.0 {
+            // Shutter speeds: 1/n.
+            let n = (1.0 / x).round();
+            if (1.0 / n - x).abs() < x * 0.01 {
+                return V::Rational(1, n as u32);
+            }
+        }
+        V::Rational((x * 1000.0).round() as u32, 1000)
+    }
+    fn ifd(tags: &[(u16, V)], at: usize, next: u32) -> Vec<u8> {
+        // entries, then their data after them
+        let data_at = at + 2 + tags.len() * 12 + 4;
+        let (mut head, mut data) = (Vec::new(), Vec::new());
+        head.extend((tags.len() as u16).to_le_bytes());
+        for (tag, v) in tags {
+            head.extend(tag.to_le_bytes());
+            let (kind, count, bytes): (u16, u32, Vec<u8>) = match v {
+                V::Ascii(s) => {
+                    let mut b = s.as_bytes().to_vec();
+                    b.push(0);
+                    (2, b.len() as u32, b)
+                }
+                V::Short(x) => (3, 1, x.to_le_bytes().to_vec()),
+                V::Long(x) => (4, 1, x.to_le_bytes().to_vec()),
+                V::Rational(a, b) => (5, 1, [a.to_le_bytes(), b.to_le_bytes()].concat()),
+            };
+            head.extend(kind.to_le_bytes());
+            head.extend(count.to_le_bytes());
+            if bytes.len() <= 4 {
+                let mut b = bytes;
+                b.resize(4, 0);
+                head.extend(b);
+            } else {
+                head.extend(((data_at + data.len()) as u32).to_le_bytes());
+                data.extend(&bytes);
+                if data.len() % 2 == 1 {
+                    data.push(0);
+                }
+            }
+        }
+        head.extend(next.to_le_bytes());
+        head.extend(data);
+        head
+    }
+    let mut t0: Vec<(u16, V)> = Vec::new();
+    if let Some(m) = &i.make {
+        t0.push((0x10f, V::Ascii(m.clone())));
+    }
+    if let Some(m) = &i.model {
+        t0.push((0x110, V::Ascii(m.clone())));
+    }
+    t0.push((0x112, V::Short(1)));
+    let mut te: Vec<(u16, V)> = Vec::new();
+    if let Some(x) = i.exposure {
+        te.push((0x829a, rational(x)));
+    }
+    if let Some(x) = i.f_number {
+        te.push((0x829d, rational(x)));
+    }
+    if let Some(x) = i.iso {
+        te.push((0x8827, V::Short(x.round().clamp(0.0, 65535.0) as u16)));
+    }
+    if let Some(d) = &i.taken_at {
+        let d: String = d.chars().take(19).map(|c| match c {
+            '-' => ':',
+            'T' => ' ',
+            c => c,
+        }).collect();
+        te.push((0x9003, V::Ascii(d)));
+    }
+    if let Some(x) = i.focal_length {
+        te.push((0x920a, rational(x)));
+    }
+    if let Some(l) = &i.lens {
+        te.push((0xa434, V::Ascii(l.clone())));
+    }
+    // IFD0 with a pointer to the Exif IFD (its place worked out from IFD0's size).
+    t0.push((0x8769, V::Long(0)));
+    let first = ifd(&t0, 8, 0);
+    let exif_at = 8 + first.len() + first.len() % 2;
+    t0.pop();
+    t0.push((0x8769, V::Long(exif_at as u32)));
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    tiff.extend(ifd(&t0, 8, 0));
+    tiff.resize(exif_at, 0);
+    tiff.extend(ifd(&te, exif_at, 0));
+    let mut out = b"Exif\0\0".to_vec();
+    out.extend(tiff);
+    out
+}
+
+fn set_orientation_upright(tiff: &mut [u8]) {
+    if tiff.len() < 8 {
+        return;
+    }
+    let le = &tiff[0..2] == b"II";
+    let u16_at = |b: &[u8], o: usize| if le { u16::from_le_bytes([b[o], b[o + 1]]) } else { u16::from_be_bytes([b[o], b[o + 1]]) };
+    let ifd = if le { u32::from_le_bytes([tiff[4], tiff[5], tiff[6], tiff[7]]) } else { u32::from_be_bytes([tiff[4], tiff[5], tiff[6], tiff[7]]) } as usize;
+    if ifd + 2 > tiff.len() {
+        return;
+    }
+    let n = u16_at(tiff, ifd) as usize;
+    for i in 0..n {
+        let e = ifd + 2 + i * 12;
+        if e + 12 > tiff.len() {
+            return;
+        }
+        if u16_at(tiff, e) == 0x112 {
+            let one = if le { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() };
+            tiff[e + 8] = one[0];
+            tiff[e + 9] = one[1];
+        }
+    }
+}

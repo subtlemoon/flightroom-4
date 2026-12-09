@@ -81,6 +81,11 @@ pub struct Config {
     pub mood_look: bool,
     /// A Windows notification when an AI job finishes in the background.
     pub ai_notify: bool,
+    /// Export: long edge (0 = full size), JPEG quality, folder ("" = "Exported" beside the photos), replace same-named files.
+    pub export_edge: u32,
+    pub export_quality: u8,
+    pub export_dest: String,
+    pub export_replace: bool,
 }
 
 impl Default for Config {
@@ -101,6 +106,10 @@ impl Default for Config {
             mood_subject: true,
             mood_look: true,
             ai_notify: true,
+            export_edge: 0,
+            export_quality: 92,
+            export_dest: String::new(),
+            export_replace: false,
         }
     }
 }

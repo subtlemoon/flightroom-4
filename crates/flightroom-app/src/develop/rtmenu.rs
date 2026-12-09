@@ -568,6 +568,9 @@ impl Develop {
                     self.docs.cmd = Some(FileCmd::Copy);
                 }
                 ui.separator();
+                if ui.add_enabled(self.open.is_some(), egui::Button::new("Export JPEG…    Shift+Ctrl+E")).clicked() {
+                    self.open_export();
+                }
                 if ui.button("Your Retouch documents").clicked() {
                     self.docs.cmd = Some(FileCmd::Documents);
                 }

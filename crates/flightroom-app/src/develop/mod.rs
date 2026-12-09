@@ -10,6 +10,7 @@ pub mod psdsave;
 mod retouch;
 mod rtmenu;
 pub use masking::ai_ring;
+pub use engine::{export_batch, ExportItem, ExportMsg, ExportOpts};
 pub mod panels;
 
 use crate::app::Shared;
@@ -134,6 +135,7 @@ pub struct Develop {
     doc_at: Option<Instant>,
     doc_saving: bool,
     docs: psdsave::Docs,
+    export: Option<crate::export_dialog::ExportDialog>,
     hist: Box<[[u32; 256]; 3]>,
     scroll_strip: bool,
     mk: masking::Masking,
@@ -172,6 +174,7 @@ impl Develop {
             doc_at: None,
             doc_saving: false,
             docs: Default::default(),
+            export: None,
             hist: Box::new([[0; 256]; 3]),
             scroll_strip: true,
             mk: masking::Masking::new(ai),
@@ -222,6 +225,17 @@ impl Develop {
 
     pub fn has_photo(&self) -> bool {
         !self.list.is_empty()
+    }
+
+    /// The Export dialog, for the photo on screen (with its settings as they are now) or the others shown.
+    pub(crate) fn open_export(&mut self) {
+        let Some(o) = &self.open else { return };
+        let Some(p) = self.list.iter().find(|p| p.id == o.id).cloned() else { return };
+        let file = p.raw.clone().unwrap_or_else(|| library::photo_file(&p.id).to_string());
+        let folder = Path::new(&file).parent().map_or(String::new(), |d| d.to_string_lossy().to_string());
+        let rated: Vec<Photo> = self.list.iter().filter(|x| x.rating.unwrap_or(0) > 0).cloned().collect();
+        let this = Some(ExportItem { photo: p, settings: Some(Box::new(o.s.clone())) });
+        self.export = Some(crate::export_dialog::ExportDialog::new(crate::export_dialog::Choices { this, selected: Vec::new(), shown: Vec::new(), rated, folder }));
     }
 
     /// Shows these photos (a folder, or the Library's grid), starting at `at`.
@@ -536,6 +550,11 @@ impl Develop {
         }
         self.file_cmd(sh, &ctx);
         self.new_doc_dialog(sh, &ctx);
+        if let Some(d) = &mut self.export {
+            if !d.ui(&ctx, sh) {
+                self.export = None;
+            }
+        }
         if self.list.is_empty() && self.rt.on {
             self.retouch_empty(ui);
             return;
@@ -645,6 +664,10 @@ impl Develop {
             else {
                 continue;
             };
+            if key == Key::E && modifiers.command && modifiers.shift {
+                self.open_export();
+                continue;
+            }
             if key == Key::E && modifiers.command {
                 self.rt.on = !self.rt.on;
                 if self.rt.on {
@@ -742,6 +765,10 @@ impl Develop {
                 ui.label(widgets::faint(sub));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(self.open.is_some(), egui::Button::new("Export…")).on_hover_text("Export JPEG (Ctrl+Shift+E)").clicked() {
+                    self.open_export();
+                }
+                ui.add_space(8.0);
                 let can_redo = !self.redo.is_empty();
                 let can_undo = !self.undo.is_empty();
                 if ui

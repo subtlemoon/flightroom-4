@@ -223,6 +223,11 @@ pub fn set_document(path: Option<std::path::PathBuf>) {
     *DOCUMENT.lock().unwrap() = path;
 }
 
+/// The Photoshop document "psd:<layer>" pictures come from now.
+pub fn document() -> Option<std::path::PathBuf> {
+    DOCUMENT.lock().unwrap().clone()
+}
+
 /// Whether this computer has the font family (else another one is drawn).
 pub fn has_font(family: &str) -> bool {
     family.is_empty() || db().faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(family)))

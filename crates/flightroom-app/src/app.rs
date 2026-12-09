@@ -445,15 +445,20 @@ impl eframe::App for App {
 
 /// Asks for a folder (Windows' own folder picker).
 pub fn pick_folder() -> Option<String> {
+    pick_folder_titled("Choose a folder of photos")
+}
+
+pub fn pick_folder_titled(title: &str) -> Option<String> {
     #[cfg(windows)]
     {
         rfd::FileDialog::new()
-            .set_title("Choose a folder of photos")
+            .set_title(title)
             .pick_folder()
             .map(|p| p.to_string_lossy().to_string())
     }
     #[cfg(not(windows))]
     {
+        let _ = title;
         std::env::var("FR4_PICK").ok()
     }
 }
@@ -629,6 +634,46 @@ mod shots {
         h.event(egui::Event::PointerButton { pos: at(pts.last().unwrap()), button: egui::PointerButton::Primary, pressed: false, modifiers: m });
         h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         h.step();
+    }
+
+    /// Export: FR4_HOME FR4_SHOOT (a folder with one subfolder of photos) FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn export_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let out = std::env::var("FR4_SHOTS").unwrap();
+        let first = std::fs::read_dir(&shoot).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        {
+            let app = h.state_mut();
+            app.tab = Tab::Cull;
+            app.cull.open(&mut app.sh, &first.to_string_lossy(), None);
+        }
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E);
+        settle(&mut h);
+        save(&mut h, "export-dialog");
+        // The whole folder, half size, straight from the worker.
+        let photos = flightroom_core::library::scan_photos(&first, false).unwrap();
+        let items = photos.into_iter().map(|photo| crate::develop::ExportItem { photo, settings: None }).collect();
+        let dest = std::path::PathBuf::from(&out).join("exported");
+        let opts = crate::develop::ExportOpts { folder: dest.clone(), long_edge: 2048.0, quality: 90, replace: true };
+        let rx = crate::develop::export_batch(items, opts, Default::default(), h.ctx.clone());
+        loop {
+            match rx.recv_timeout(Duration::from_secs(600)).unwrap() {
+                crate::develop::ExportMsg::At { i, name, .. } => eprintln!("exporting {i} {name}"),
+                crate::develop::ExportMsg::Finished { saved, failed, .. } => {
+                    eprintln!("saved {saved:?} failed {failed:?}");
+                    assert!(failed.is_empty());
+                    for s in saved {
+                        let b = std::fs::read(&s).unwrap();
+                        let exif = flightroom_core::photolib::jpeg_segments(&b).iter().any(|g| flightroom_core::photolib::is_exif(&b, g));
+                        eprintln!("{}: {} bytes, exif {exif}", s.display(), b.len());
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     /// Retouch documents: FR4_HOME FR4_RETOUCH (an empty folder) FR4_PICK_FILE (a Photoshop file) FR4_SHOTS.

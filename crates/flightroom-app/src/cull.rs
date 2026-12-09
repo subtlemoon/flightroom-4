@@ -52,6 +52,7 @@ pub struct Cull {
     error: Option<String>,
     confirm_delete: Option<Vec<String>>,
     scroll_strip: bool,
+    export: Option<crate::export_dialog::ExportDialog>,
     /// The photo to show once the folder is read (opened from the Library).
     want: Option<String>,
     /// Culling's home page: sibling folders of the recent ones, by parent.
@@ -73,6 +74,7 @@ impl Cull {
             shown: Vec::new(),
             cur: 0,
             selected: HashSet::new(),
+            export: None,
             anchor: None,
             zoom: None,
             full_held: None,
@@ -374,6 +376,11 @@ impl Cull {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(ui, |ui| self.stage(ui, sh));
         self.delete_dialog(ui, sh);
         self.auto_dialog(ui, sh);
+        if let Some(d) = &mut self.export {
+            if !d.ui(ui.ctx(), sh) {
+                self.export = None;
+            }
+        }
         // Pictures kept: the photo on screen and its neighbours.
         let mut keep = HashSet::new();
         if let Some(p) = self.current() {
@@ -465,6 +472,7 @@ impl Cull {
                         self.accept(sh);
                     }
                 }
+                Key::E if modifiers.command && modifiers.shift => self.open_export(),
                 Key::F => self.show_focus = !self.show_focus,
                 Key::D if !modifiers.command => sh.pending = self.develop_action(),
                 _ => {}
@@ -592,6 +600,9 @@ impl Cull {
             ui.add_space(8.0);
             self.subject_menu(ui, sh);
             ui.add_space(8.0);
+            if ui.add(egui::Button::new("Export…").min_size(egui::vec2(0.0, 28.0))).on_hover_text("Export JPEG (Ctrl+Shift+E)").clicked() {
+                self.open_export();
+            }
             self.auto_button(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let more = egui::containers::menu::MenuButton::from_button(egui::Button::image(theme::icon("more", 18.0, TEXT2)).frame(false).min_size(egui::vec2(32.0, 32.0)));
@@ -696,6 +707,17 @@ impl Cull {
             }
             self.refilter(sh);
         }
+    }
+
+    /// The Export dialog: this photo, the selected ones, what the filter shows, or the rated ones.
+    fn open_export(&mut self) {
+        let Some(folder) = self.folder.clone() else { return };
+        let item = |p: &Photo| crate::develop::ExportItem { photo: p.clone(), settings: None };
+        let selected: Vec<Photo> = self.photos.iter().filter(|p| self.selected.contains(&p.id)).cloned().collect();
+        let shown: Vec<Photo> = if self.shown.len() < self.photos.len() { self.shown.iter().map(|&i| self.photos[i].clone()).collect() } else { Vec::new() };
+        let rated: Vec<Photo> = self.photos.iter().filter(|p| self.rating(p) > 0).cloned().collect();
+        let this = self.current().map(item);
+        self.export = Some(crate::export_dialog::ExportDialog::new(crate::export_dialog::Choices { this, selected, shown, rated, folder }));
     }
 
     fn auto_button(&mut self, ui: &mut Ui) {
