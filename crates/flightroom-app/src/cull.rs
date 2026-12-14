@@ -63,6 +63,8 @@ pub struct Cull {
     pub ar: AutoRate,
     /// "all", "sort" (grouped by subject) or a subject group's key (only those).
     subject_view: String,
+    /// "Clear ratings…" waiting for an answer: the photos.
+    confirm_clear: Option<Vec<String>>,
 }
 
 impl Cull {
@@ -89,6 +91,7 @@ impl Cull {
             show_focus: false,
             ar: AutoRate::default(),
             subject_view: "all".into(),
+            confirm_clear: None,
         }
     }
 
@@ -378,8 +381,15 @@ impl Cull {
         if sh.cfg.filmstrip {
             egui::Panel::bottom("cull-strip").exact_size(STRIP).frame(egui::Frame::new().fill(BG2)).show(ui, |ui| self.filmstrip(ui, sh));
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(ui, |ui| self.stage(ui, sh));
+        let stage = egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(ui, |ui| self.stage(ui, sh)).response.rect;
+        // The filmstrip's hide/show handle (3.x Filmstrip's PanelHandle, F6).
+        let open = sh.cfg.filmstrip;
+        if widgets::panel_handle(ui, widgets::Side::Bottom, open, stage.bottom(), stage.x_range(), if open { "Hide filmstrip (F6)" } else { "Show filmstrip (F6)" }) {
+            sh.cfg.filmstrip = !open;
+            sh.cfg.save();
+        }
         self.delete_dialog(ui, sh);
+        self.clear_dialog(ui, sh);
         self.auto_dialog(ui, sh);
         if let Some(d) = &mut self.export {
             if !d.ui(ui.ctx(), sh) {
@@ -430,21 +440,23 @@ impl Cull {
     }
 
     fn keys(&mut self, ui: &mut Ui, sh: &mut Shared) {
-        if Self::typing(ui) || self.confirm_delete.is_some() || self.shown.is_empty() {
+        if Self::typing(ui) || self.confirm_delete.is_some() || self.confirm_clear.is_some() || self.ar.dialog || self.export.is_some() || self.shown.is_empty() {
             return;
         }
         let (ev, cmd) = ui.input(|i| (i.events.clone(), i.modifiers.command));
         for e in ev {
             let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { continue };
-            let stars = match key {
-                Key::Num0 => Some(0),
-                Key::Num1 => Some(1),
-                Key::Num2 => Some(2),
-                Key::Num3 => Some(3),
-                Key::Num4 => Some(4),
-                Key::Num5 => Some(5),
-                _ => None,
-            };
+            // Rating and zoom keys come from Settings (3.x keys.js), the number row and pad alike.
+            let name = key.name();
+            let stars = sh.cfg.keys.iter().take(6).position(|k| k == name).map(|i| if i == 5 { 0 } else { i as i32 + 1 });
+            let zoom_key = sh.cfg.keys.get(6).is_some_and(|k| k == name);
+            if zoom_key && !modifiers.command {
+                self.zoom = match self.zoom {
+                    Some(_) => None,
+                    None => Some(Zoom { cx: 0.5, cy: 0.5 }),
+                };
+                continue;
+            }
             if let Some(n) = stars.filter(|_| !modifiers.command) {
                 self.rate(sh, n);
                 continue;
@@ -454,23 +466,18 @@ impl Cull {
                 Key::ArrowLeft | Key::ArrowUp => self.go(self.cur as isize - 1),
                 Key::Home => self.go(0),
                 Key::End => self.go(self.shown.len() as isize - 1),
-                Key::Space => {
-                    self.zoom = match self.zoom {
-                        Some(_) => None,
-                        None => Some(Zoom { cx: 0.5, cy: 0.5 }),
-                    }
-                }
                 Key::Escape => {
-                    if self.zoom.is_some() {
-                        self.zoom = None;
-                    } else if !self.selected.is_empty() {
+                    if !self.selected.is_empty() {
                         self.selected.clear();
+                    } else {
+                        self.zoom = None;
                     }
                 }
                 Key::A if cmd => {
                     self.selected = self.shown.iter().map(|&i| self.photos[i].id.clone()).collect();
+                    sh.say(format!("{} photos selected: ratings and Export apply to all of them (Esc to clear)", self.selected.len()));
                 }
-                Key::Delete => self.ask_delete(),
+                Key::Delete if !self.ar.running() => self.ask_delete(),
                 Key::Enter if !modifiers.command => {
                     let had = self.current().and_then(|p| self.ar.sug.get(&p.id).map(|s| (s.stars, self.ar.may_rate(&p.id, self.rating(p)))));
                     if let Some((_, true)) = had {
@@ -478,7 +485,7 @@ impl Cull {
                     }
                 }
                 Key::E if modifiers.command && modifiers.shift => self.open_export(),
-                Key::F => self.show_focus = !self.show_focus,
+                Key::F if !modifiers.command => self.show_focus = !self.show_focus,
                 Key::D if !modifiers.command => sh.pending = self.develop_action(),
                 _ => {}
             }
@@ -558,116 +565,260 @@ impl Cull {
     }
 
     fn bar(&mut self, ui: &mut Ui, sh: &mut Shared) {
+        // A right-click on the bar's empty space: the less-used switches (3.x barMenu).
+        let bar_resp = ui.interact(ui.max_rect(), ui.scope_id().with("cull-bar-bg"), Sense::click());
+        widgets::context_menu(&bar_resp, |ui| self.bar_menu(ui, sh));
         ui.horizontal_centered(|ui| {
-            if widgets::icon_button(ui, "back", "All folders").clicked() {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if widgets::icon_btn(ui, "back", "Back to your folders", false, 32.0, 16.0).clicked() {
                 self.close(sh);
                 return;
             }
             let name = self.folder.as_deref().map(|f| Path::new(f).file_name().map_or(f.to_string(), |n| n.to_string_lossy().to_string())).unwrap_or_default();
-            ui.vertical(|ui| {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(&name).font(theme::semibold(15.0)).color(TEXT));
-                let count = if self.scan.is_some() && self.photos.is_empty() {
-                    "Reading the folder…".to_string()
-                } else if self.shown.is_empty() {
-                    format!("0 of {}", self.photos.len())
-                } else {
-                    format!("{} of {}", self.cur + 1, self.shown.len())
-                };
-                ui.label(widgets::faint(count));
-            });
-            ui.add_space(16.0);
-            let mut f = match sh.cfg.filter.as_str() {
-                "all" | "rated" | "unrated" => sh.cfg.filter.clone(),
-                _ => "stars".to_string(),
+            let count = if self.scan.is_some() && self.photos.is_empty() {
+                "Reading folder…".to_string()
+            } else {
+                format!("{} of {}", if self.shown.is_empty() { 0 } else { self.cur + 1 }, self.shown.len())
             };
-            if widgets::segmented(ui, &mut f, &[("all".to_string(), "All"), ("rated".to_string(), "★ Rated"), ("unrated".to_string(), "Unrated")]) {
-                sh.cfg.filter = f;
-                sh.cfg.save();
-                self.refilter(sh);
-            }
-            let measured = self.ar.measured_count(&self.photos);
-            let label = if sh.cfg.filter == "rejects" { "Likely rejects".to_string() } else { star_filters().into_iter().find(|(k, _)| *k == sh.cfg.filter).map_or("Stars…".to_string(), |(_, l)| l) };
-            let before = sh.cfg.filter.clone();
-            crate::widgets::Dd::from_id_salt("cull-stars").selected_text(label).width(140.0).show_ui(ui, |ui| {
-                for (k, l) in star_filters() {
-                    ui.selectable_value(&mut sh.cfg.filter, k, l);
-                }
-                if measured > 0 {
-                    let n = self.ar.sug.values().filter(|s| s.stars == 1).count();
-                    ui.selectable_value(&mut sh.cfg.filter, "rejects".to_string(), format!("Likely rejects ({n})"));
-                }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new(&name).size(15.0).color(TEXT)).on_hover_text(self.folder.clone().unwrap_or_default());
+                ui.label(egui::RichText::new(count).size(12.0).color(MUTED));
             });
-            if sh.cfg.filter != before {
-                sh.cfg.save();
-                self.refilter(sh);
-            }
-            ui.add_space(8.0);
-            self.subject_menu(ui, sh);
-            ui.add_space(8.0);
-            if ui.add(egui::Button::new("Export…").min_size(egui::vec2(0.0, 28.0))).on_hover_text("Export JPEG (Ctrl+Shift+E)").clicked() {
-                self.open_export();
-            }
-            self.auto_button(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let more = egui::containers::menu::MenuButton::from_button(egui::Button::image(theme::icon("more", 18.0, TEXT2)).frame(false).min_size(egui::vec2(32.0, 32.0)));
-                more.ui(ui, |ui| {
-                    ui.set_min_width(260.0);
-                    if crate::widgets::check(ui, &mut sh.cfg.auto_advance, "Go to the next photo after rating").changed() {
-                        sh.cfg.save();
-                    }
-                    if crate::widgets::check(ui, &mut self.show_focus, "Show focus points (F)").changed() {}
-                    if crate::widgets::check(ui, &mut sh.cfg.subfolders, "Include subfolders").changed() {
-                        sh.cfg.save();
-                        self.rescan(sh);
-                    }
-                    if crate::widgets::check(ui, &mut sh.cfg.filmstrip, "Filmstrip").changed() {
-                        sh.cfg.save();
-                    }
-                    ui.separator();
-                    ui.label(widgets::faint("Order"));
-                    for (k, l) in ORDERS {
-                        if ui.radio(sh.cfg.order == *k, *l).clicked() {
-                            sh.cfg.order = k.to_string();
-                            sh.cfg.save();
-                            self.refilter(sh);
-                        }
-                    }
-                    ui.separator();
-                    ui.label(widgets::faint("Zoom on click"));
-                    ui.horizontal(|ui| {
-                        for z in crate::config::ZOOM_LEVELS {
-                            if ui.selectable_label(sh.cfg.zoom == z, format!("{z}%")).clicked() {
-                                sh.cfg.zoom = z;
-                                sh.cfg.save();
-                            }
-                        }
-                    });
-                    ui.separator();
-                    if ui.button("Delete photo…").clicked() {
-                        self.ask_delete();
-                        ui.close();
-                    }
-                    if ui.button("Read the folder again").clicked() {
-                        sh.images.retry();
-                        self.rescan(sh);
-                        ui.close();
-                    }
-                });
-                if widgets::icon_toggle(ui, "focus", "Focus points (F)", self.show_focus).clicked() {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let more = widgets::icon_btn(ui, "more", "More options", false, 32.0, 16.0);
+                widgets::button_menu(&more, |ui| self.bar_menu(ui, sh));
+                let tip = if self.show_focus { "Hide focus points (F)" } else { "Show focus points (F)" };
+                if widgets::icon_btn(ui, "focus", tip, self.show_focus, 32.0, 16.0).clicked() {
                     self.show_focus = !self.show_focus;
                 }
-                if widgets::icon_button(ui, "export", "Export comes in a later 4.0 preview").clicked() {
-                    sh.say("Export comes in a later 4.0 preview. 3.x can export these photos.".into());
+                self.auto_button(ui);
+                if ui
+                    .add_enabled_ui(!self.photos.is_empty(), |ui| widgets::btn(ui, Some("export"), "Export", widgets::Kind::Normal, true))
+                    .inner
+                    .on_hover_text("Export JPEGs of this photo, the rated ones or the ones shown (Ctrl+Shift+E)")
+                    .clicked()
+                {
+                    self.open_export();
                 }
-                if widgets::icon_button(ui, "develop", "Develop (D)").clicked() {
+                if ui.add_enabled_ui(self.current().is_some(), |ui| widgets::btn(ui, Some("develop"), "Develop", widgets::Kind::Normal, true)).inner.on_hover_text("Edit this photo (D)").clicked() {
                     sh.pending = self.develop_action();
                 }
+                let (g, _) = ui.allocate_exact_size(egui::vec2(5.0, 22.0), Sense::hover());
+                ui.painter().vline(g.center().x, g.y_range(), Stroke::new(1.0, LINE));
+                self.subject_menu(ui, sh);
+                let label = star_filters().into_iter().find(|(k, _)| *k == sh.cfg.filter && k.starts_with("stars:")).map_or("Stars…".to_string(), |(_, l)| l);
+                let before = sh.cfg.filter.clone();
+                let on = sh.cfg.filter.starts_with("stars:");
+                crate::widgets::Dd::from_id_salt("cull-stars").selected_text(label).width(128.0).size(30.0, 13.0).on(on).tip("Show photos by star rating").show_ui(ui, |ui| {
+                    for (k, l) in star_filters() {
+                        if crate::widgets::Item::new(&l).checked(sh.cfg.filter == k).show(ui) {
+                            sh.cfg.filter = k;
+                        }
+                    }
+                });
+                // All / Rated / Unrated (and Likely rejects once analyzed), each with its count.
+                let rated = self.photos.iter().filter(|p| self.rating(p) > 0).count();
+                let all = self.photos.len();
+                let mut opts = vec![("all", "All".to_string(), all), ("rated", "★ Rated".to_string(), rated), ("unrated", "Unrated".to_string(), all - rated)];
+                if self.ar.measured_count(&self.photos) > 0 {
+                    opts.push(("rejects", "Likely rejects".to_string(), self.ar.sug.values().filter(|s| s.stars == 1).count()));
+                }
+                if let Some(k) = filter_seg(ui, &sh.cfg.filter, &opts) {
+                    sh.cfg.filter = k.to_string();
+                }
+                if sh.cfg.filter != before {
+                    sh.cfg.save();
+                    self.refilter(sh);
+                }
                 if !self.selected.is_empty() {
-                    ui.label(widgets::dim(format!("{} selected", self.selected.len())));
+                    ui.label(widgets::small(format!("{} selected", self.selected.len())));
                 }
             });
         });
+    }
+
+    /// The ⋯ menu and a right-click on the bar (3.x barMenu).
+    fn bar_menu(&mut self, ui: &mut Ui, sh: &mut Shared) {
+        use crate::widgets::{menu_head, menu_sep, Item};
+        if Item::new("Auto-advance after rating").checked(sh.cfg.auto_advance).show(ui) {
+            sh.cfg.auto_advance = !sh.cfg.auto_advance;
+            sh.cfg.save();
+        }
+        if Item::new("Show focus points").hint("F").checked(self.show_focus).show(ui) {
+            self.show_focus = !self.show_focus;
+        }
+        if Item::new("Include subfolders").checked(sh.cfg.subfolders).show(ui) {
+            sh.cfg.subfolders = !sh.cfg.subfolders;
+            sh.cfg.save();
+            self.rescan(sh);
+        }
+        menu_sep(ui);
+        menu_head(ui, "Sort by");
+        for (k, l) in ORDERS {
+            if Item::new(l).checked(sh.cfg.order == *k).show(ui) {
+                sh.cfg.order = k.to_string();
+                sh.cfg.save();
+                self.refilter(sh);
+            }
+        }
+        menu_sep(ui);
+        let busy = self.ar.running();
+        let n = self.selected.len();
+        let clear = if n > 1 { format!("Clear ratings of {n} selected…") } else { "Clear ratings…".into() };
+        if Item::new(&clear).icon("x").enabled(!busy).show(ui) {
+            self.ask_clear(sh);
+        }
+        let del = if n > 1 { format!("Delete {n} selected…") } else { "Delete this photo…".into() };
+        if Item::new(&del).icon("trash").danger().enabled(self.current().is_some() && !busy).show(ui) {
+            self.ask_delete();
+        }
+        menu_sep(ui);
+        if Item::new("Reload folder").icon("refresh").show(ui) {
+            sh.images.retry();
+            self.rescan(sh);
+        }
+        if Item::new("Back to folders").icon("back").show(ui) {
+            self.close(sh);
+        }
+    }
+
+    /// Right-click on a photo (the big one or the filmstrip), as 3.x's photoMenu.
+    fn photo_menu(&mut self, ui: &mut Ui, sh: &mut Shared, k: usize) {
+        use crate::widgets::{menu_head, menu_sep, Item};
+        let Some(&i) = self.shown.get(k) else { return };
+        let p = self.photos[i].clone();
+        let in_pick = self.selected.len() > 1 && self.selected.contains(&p.id);
+        let many = if in_pick { self.selected.len() } else { 0 };
+        menu_head(ui, &if many > 0 { format!("{many} photos selected") } else { p.label() });
+        if Item::new("Open in Develop").icon("develop").hint("D").show(ui) {
+            self.cur = k;
+            sh.pending = self.develop_action();
+        }
+        menu_sep(ui);
+        let cur = if many > 0 { -1 } else { self.rating(&p) };
+        let keys = sh.cfg.keys.clone();
+        let mut rate_to = None;
+        ui.menu_button("      Set rating", |ui| {
+            crate::widgets::menu_style(ui);
+            for r in 0..=5 {
+                let label = if r == 0 { "No stars".to_string() } else { "★".repeat(r) };
+                let key = keys.get(if r == 0 { 5 } else { r - 1 }).cloned().unwrap_or_default();
+                if Item::new(&label).hint(&key).checked(cur == r as i32).show(ui) {
+                    rate_to = Some(r as i32);
+                }
+            }
+        });
+        if let Some(r) = rate_to {
+            if !in_pick {
+                self.selected.clear();
+                self.cur = k;
+            }
+            self.rate(sh, r);
+        }
+        if many == 0 {
+            if let Some(sug) = self.ar.sug.get(&p.id).cloned() {
+                if self.ar.may_rate(&p.id, self.rating(&p)) && Item::new(&format!("Accept suggestion ({})", "★".repeat(sug.stars as usize))).icon("ai").hint("Enter").show(ui) {
+                    self.cur = k;
+                    self.accept(sh);
+                }
+            }
+        }
+        menu_sep(ui);
+        let del = if many > 0 { format!("Delete {many} photos…") } else { "Delete photo…".into() };
+        if Item::new(&del).icon("trash").danger().hint("Del").enabled(!self.ar.running()).show(ui) {
+            if !in_pick {
+                self.selected.clear();
+                self.cur = k;
+            }
+            self.ask_delete();
+        }
+        menu_sep(ui);
+        let ex = if many > 0 { format!("Export {many} photos…") } else { "Export…".into() };
+        if Item::new(&ex).icon("export").hint("Ctrl+Shift+E").show(ui) {
+            self.open_export();
+        }
+        if Item::new("Select all").hint("Ctrl+A").show(ui) {
+            self.selected = self.shown.iter().map(|&i| self.photos[i].id.clone()).collect();
+        }
+        if !self.selected.is_empty() && Item::new("Clear selection").hint("Esc").show(ui) {
+            self.selected.clear();
+        }
+        if many == 0 {
+            menu_sep(ui);
+            let file = p.raw.clone().or(p.jpeg.clone()).unwrap_or_else(|| library::photo_file(&p.id).to_string());
+            if Item::new("Show in Explorer").icon("folder").show(ui) {
+                reveal(&file);
+            }
+            if Item::new("Copy file path").icon("copy").show(ui) {
+                ui.ctx().copy_text(file);
+            }
+        }
+    }
+
+    /// "Clear ratings…": the selected photos', or every rated one shown.
+    fn ask_clear(&mut self, sh: &mut Shared) {
+        let ids: Vec<String> = if self.selected.len() > 1 {
+            self.photos.iter().filter(|p| self.selected.contains(&p.id) && self.rating(p) > 0).map(|p| p.id.clone()).collect()
+        } else {
+            self.shown.iter().map(|&i| &self.photos[i]).filter(|p| self.rating(p) > 0).map(|p| p.id.clone()).collect()
+        };
+        if ids.is_empty() {
+            sh.say("No ratings to clear here".into());
+        } else {
+            self.confirm_clear = Some(ids);
+        }
+    }
+
+    fn clear_dialog(&mut self, ui: &mut Ui, sh: &mut Shared) {
+        let Some(ids) = self.confirm_clear.clone() else { return };
+        let n = ids.len();
+        let mut close = false;
+        let mut go = false;
+        let which = if self.selected.len() > 1 {
+            "The selected photos"
+        } else if sh.cfg.filter == "all" && self.subject_view == "all" {
+            "Every photo in this folder"
+        } else {
+            "The photos shown"
+        };
+        let m = egui::Modal::new(egui::Id::new("cull-clear")).frame(egui::Frame::popup(ui.style()).inner_margin(24)).show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.label(egui::RichText::new(format!("Clear the ratings of {n} {}?", if n == 1 { "photo" } else { "photos" })).font(theme::semibold(16.0)).color(TEXT));
+            ui.add_space(8.0);
+            ui.label(widgets::dim(format!("{which} go back to no stars. Edits are kept.")));
+            ui.add_space(16.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::btn(ui, None, "Clear ratings", widgets::Kind::Primary, false).clicked() {
+                    go = true;
+                }
+                if widgets::btn(ui, None, "Cancel", widgets::Kind::Ghost, false).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if m.should_close() {
+            close = true;
+        }
+        if go {
+            for p in self.photos.iter_mut().filter(|p| ids.contains(&p.id)) {
+                p.rating = Some(0);
+                sh.rate(p.clone(), 0);
+            }
+            for id in &ids {
+                self.ar.a.applied.remove(id);
+            }
+            self.ar.applied(&[]);
+            sh.say(format!("Ratings cleared on {n} photos"));
+            self.save_stats(sh);
+            self.refilter(sh);
+            close = true;
+        }
+        if close {
+            self.confirm_clear = None;
+        }
     }
 
     /// "Subject…": all photos, sorted by subject, or one kind only (finding the missing subjects first).
@@ -690,15 +841,24 @@ impl Cull {
         let mut view = self.subject_view.clone();
         let r = crate::widgets::Dd::from_id_salt("cull-subject")
             .selected_text(label)
-            .width(if finding { 170.0 } else { 140.0 })
+            .width(if finding { 180.0 } else { 128.0 })
+            .size(30.0, 13.0)
+            .on(self.subject_view != "all")
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut view, "all".to_string(), format!("All subjects ({})", self.photos.len()));
-                ui.selectable_value(&mut view, "sort".to_string(), "Sort by subject");
+                let all_n = self.photos.len().to_string();
+                if crate::widgets::Item::new("All subjects").hint(&all_n).checked(view == "all").show(ui) {
+                    view = "all".into();
+                }
+                if crate::widgets::Item::new("Sort by subject").checked(view == "sort").show(ui) {
+                    view = "sort".into();
+                }
                 for (k, l) in SUBJECT_GROUPS {
                     let n = counts.get(k).copied().unwrap_or(0);
-                    ui.add_enabled_ui(n > 0 || unknown > 0, |ui| {
-                        ui.selectable_value(&mut view, k.to_string(), format!("Only {} ({n})", l.to_lowercase()));
-                    });
+                    let text = format!("Only {}", l.to_lowercase());
+                    let hint = n.to_string();
+                    if crate::widgets::Item::new(&text).hint(&hint).checked(view == k).enabled(n > 0 || unknown > 0).show(ui) {
+                        view = k.to_string();
+                    }
                 }
             })
             .response
@@ -730,7 +890,11 @@ impl Cull {
             Some(r) => format!("Analyzing {}/{}", r.done, r.total),
             None => "Auto-rate".to_string(),
         };
-        let r = ui.add(egui::Button::new(label).min_size(egui::vec2(0.0, 28.0))).on_hover_text("Suggests stars from sharpness, exposure and bursts, with AI finding each photo's subject");
+        let kind = if self.ar.measured_count(&self.photos) > 0 { widgets::Kind::Normal } else { widgets::Kind::Primary };
+        let r = ui
+            .add_enabled_ui(!self.photos.is_empty(), |ui| widgets::btn(ui, Some("ai"), &label, kind, true))
+            .inner
+            .on_hover_text("Suggests stars from sharpness, exposure and bursts, with AI finding each photo's subject");
         crate::develop::ai_ring(ui, r.rect.expand(1.0), self.ar.running());
         if r.clicked() {
             self.ar.dialog = true;
@@ -898,7 +1062,7 @@ impl Cull {
         };
         let why = sug.reasons.join(" · ");
         let subject = self.ar.measured(&p.id).is_some_and(|m| m.subject.is_some());
-        let area = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 112.0), egui::vec2((rect.width() - 32.0).min(720.0), 40.0));
+        let area = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 84.0), egui::vec2((rect.width() - 32.0).min(720.0), 40.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Center)));
         let frame = egui::Frame::new().fill(egui::Color32::from_black_alpha(170)).corner_radius(CornerRadius::same(R2)).inner_margin(egui::Margin::symmetric(12, 6)).stroke(Stroke::new(1.0, if sug.stars == 1 { white(40) } else { LINE }));
         let shown = frame.show(&mut child, |ui| {
@@ -919,6 +1083,10 @@ impl Cull {
     fn stage(&mut self, ui: &mut Ui, sh: &mut Shared) {
         let rect = ui.max_rect();
         let resp = ui.interact(rect, ui.scope_id().with("stage"), Sense::click_and_drag());
+        if self.current().is_some() {
+            let k = self.cur;
+            widgets::context_menu(&resp, |ui| self.photo_menu(ui, sh, k));
+        }
         if let Some(e) = &self.error {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("Couldn't read this folder: {e}"), FontId::proportional(14.0), MUTED);
             return;
@@ -947,7 +1115,7 @@ impl Cull {
             }
         }
         let ppp = ctx.pixels_per_point();
-        let area = rect.shrink(16.0);
+        let area = rect;
         // The photo's upright size, from whichever picture is ready.
         let fit = sh.images.get(&ctx, &p.id, Kind::Fit(edge)).map(|t| t.size);
         let size = fit.or_else(|| sh.images.get(&ctx, &p.id, Kind::Thumb).map(|t| t.size));
@@ -1047,21 +1215,97 @@ impl Cull {
         }
     }
 
-    /// Name, stars and shooting info over the bottom of the stage.
+    /// Over the stage (3.x .stage-top / .stage-bottom): the name and shot along the
+    /// top, the auto-rate suggestion and the stars pill at the bottom.
     fn overlay(&mut self, ui: &mut Ui, sh: &mut Shared, p: &Photo, rect: egui::Rect) {
-        shade(ui.painter(), rect, 110.0);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 84.0), rect.max)).layout(egui::Layout::top_down(egui::Align::Center)));
-        child.add_space(8.0);
+        let painter = ui.painter_at(rect);
+        fade(&painter, egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + 46.0)), true);
+        // Top line: name (with RAW+JPG), the shot, the zoom.
+        let mut x = rect.left() + 16.0;
+        let y = rect.top() + 21.0;
+        let g = painter.layout_no_wrap(stage_label(p), FontId::proportional(14.0), TEXT);
+        let gw = g.size().x;
+        painter.galley(egui::pos2(x, y - g.size().y / 2.0), g, TEXT);
+        x += gw + 8.0;
+        let pill = |painter: &egui::Painter, x: f32, text: &str, color: egui::Color32| -> f32 {
+            let g = painter.layout_no_wrap(text.to_string(), FontId::monospace(11.0), color);
+            let r = egui::Rect::from_min_size(egui::pos2(x, y - g.size().y / 2.0 - 2.0), g.size() + egui::vec2(12.0, 4.0));
+            painter.rect_filled(r, CornerRadius::same(4), egui::Color32::from_black_alpha(115));
+            painter.galley(r.min + egui::vec2(6.0, 2.0), g, color);
+            r.width()
+        };
+        if p.raw.is_some() && p.jpeg.is_some() {
+            let kind = p.jpeg.as_deref().and_then(|j| Path::new(j).extension()).map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+            x += pill(&painter, x, &format!("RAW+{kind}"), TEXT2) + 12.0;
+        } else {
+            x += 4.0;
+        }
+        if let Some(m) = self.meta.get(&p.id) {
+            let info = shot_info(m);
+            if !info.is_empty() {
+                let g = painter.layout_no_wrap(info, FontId::proportional(13.0), TEXT2);
+                let w = g.size().x;
+                painter.galley(egui::pos2(x, y - g.size().y / 2.0), g, TEXT2);
+                x += w + 12.0;
+            }
+        }
+        if self.subject_view != "all" {
+            x += pill(&painter, x, subject_name(subject_group(self.ar.measured(&p.id))), TEXT2) + 12.0;
+        }
+        if self.show_focus {
+            let t = match self.meta.get(&p.id) {
+                Some(m) => m.focus.as_ref().map_or("No focus point in this file".to_string(), |f| f.mode.clone().unwrap_or_else(|| "Focus point".into())),
+                None => String::new(),
+            };
+            if !t.is_empty() {
+                pill(&painter, x, &t, TEXT2);
+            }
+        }
+        if self.zoom.is_some() {
+            let t = format!("{}%", sh.cfg.zoom);
+            let g = painter.layout_no_wrap(t.clone(), FontId::monospace(11.0), TEXT2);
+            pill(&painter, rect.right() - 16.0 - g.size().x - 12.0, &t, TEXT2);
+        }
+
+        // Bottom: the stars pill (40 px, rounded), the suggestion above it.
+        fade(&painter, egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 72.0), rect.max), false);
         let rating = self.rating(p);
-        if let Some(n) = widgets::stars(&mut child, rating, 20.0, true) {
+        let keys = sh.cfg.keys.clone();
+        let hint = if rating > 0 { format!("{rating} of 5") } else { format!("Press {}–{} to rate", keys.first().cloned().unwrap_or_default(), keys.get(4).cloned().unwrap_or_default()) };
+        let hint_g = painter.layout_no_wrap(hint, FontId::proportional(12.0), MUTED);
+        let star_w = 28.0;
+        let w = 12.0 + 5.0 * star_w + 8.0 * 0.0 + 8.0 + hint_g.size().x.max(120.0) + 12.0;
+        let pr = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 16.0 - 20.0), egui::vec2(w, 40.0));
+        painter.rect(pr, CornerRadius::same(20), egui::Color32::from_rgba_unmultiplied(28, 28, 28, 219), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+        let hover_id = ui.scope_id().with("stars-hover");
+        let mut hovered = 0;
+        let mut clicked = None;
+        for n in 1..=5 {
+            let r = egui::Rect::from_min_size(egui::pos2(pr.left() + 12.0 + (n - 1) as f32 * star_w, pr.top() + 6.0), egui::vec2(star_w, 28.0));
+            let resp = ui.interact(r, hover_id.with(n), Sense::click());
+            let key = keys.get(n - 1).cloned().unwrap_or_default();
+            let resp = resp.on_hover_text(format!("{n} star{} (key {key})", if n > 1 { "s" } else { "" }));
+            if resp.hovered() {
+                hovered = n as i32;
+            }
+            if resp.clicked() {
+                clicked = Some(if n as i32 == rating { 0 } else { n as i32 });
+            }
+        }
+        let shown = if hovered > 0 { hovered } else { rating };
+        for n in 1..=5 {
+            let c = if n <= shown {
+                if hovered > 0 && n > rating { egui::Color32::from_rgba_unmultiplied(255, 194, 71, 153) } else { STAR }
+            } else {
+                white(56)
+            };
+            let cx = pr.left() + 12.0 + (n - 1) as f32 * star_w + star_w / 2.0;
+            painter.text(egui::pos2(cx, pr.center().y), Align2::CENTER_CENTER, "★", FontId::proportional(24.0), c);
+        }
+        painter.galley(egui::pos2(pr.left() + 12.0 + 5.0 * star_w + 8.0, pr.center().y - hint_g.size().y / 2.0), hint_g, MUTED);
+        if let Some(n) = clicked {
             self.rate(sh, n);
         }
-        child.add_space(6.0);
-        let mut line = vec![p.label()];
-        if let Some(m) = self.meta.get(&p.id) {
-            line.extend(shot_line(m));
-        }
-        child.label(egui::RichText::new(line.join("   ·   ")).size(13.0).color(TEXT2));
         self.suggestion(ui, sh, p, rect);
     }
 
@@ -1088,8 +1332,9 @@ impl Cull {
             let origin = ui.min_rect().min;
             for k in first..last {
                 let p = self.photos[self.shown[k]].clone();
-                let r = egui::Rect::from_min_size(origin + egui::vec2(k as f32 * CELL + 4.0, 8.0), egui::vec2(88.0, 88.0));
+                let r = egui::Rect::from_min_size(origin + egui::vec2(k as f32 * CELL, 8.0), egui::vec2(88.0, 88.0));
                 let resp = ui.interact(r, ui.scope_id().with(("cell", k)), Sense::click());
+                widgets::context_menu(&resp, |ui| self.photo_menu(ui, sh, k));
                 let picked = self.selected.contains(&p.id);
                 let painter = ui.painter();
                 painter.rect_filled(r, CornerRadius::same(R), if picked && k != cur { STAGE } else { WELL });
@@ -1104,8 +1349,10 @@ impl Cull {
                 let rating = self.rating(&p);
                 let suggested = self.ar.sug.get(&p.id).map_or(0, |s| s.stars);
                 if rating > 0 || suggested > 0 {
-                    let sr = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 16.0), r.max);
-                    painter.rect_filled(sr, CornerRadius { nw: 0, ne: 0, sw: R, se: R }, egui::Color32::from_black_alpha(150));
+                    // .thumb-stars: a dark fade under the stars.
+                    let sr = egui::Rect::from_min_max(egui::pos2(r.left() + 2.0, r.bottom() - 22.0), egui::pos2(r.right() - 2.0, r.bottom() - 2.0));
+                    fade(painter, sr, false);
+                    let sr = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 15.0), r.max);
                     if rating > 0 {
                         painter.text(sr.center(), Align2::CENTER_CENTER, "★".repeat(rating as usize), FontId::proportional(10.0), STAR);
                     } else {
@@ -1253,20 +1500,6 @@ fn folder_row(ui: &mut Ui, sh: &Shared, folder: &str, opened: bool) -> egui::Res
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A dark fade up from the stage's bottom edge, so the text over it reads (as 3.x's .stage-bottom).
-fn shade(p: &egui::Painter, rect: egui::Rect, height: f32) {
-    let mut mesh = egui::Mesh::default();
-    let top = rect.bottom() - height;
-    let clear = egui::Color32::TRANSPARENT;
-    let dark = egui::Color32::from_black_alpha(128);
-    mesh.colored_vertex(egui::pos2(rect.left(), top), clear);
-    mesh.colored_vertex(egui::pos2(rect.right(), top), clear);
-    mesh.colored_vertex(egui::pos2(rect.left(), rect.bottom()), dark);
-    mesh.colored_vertex(egui::pos2(rect.right(), rect.bottom()), dark);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
-    p.add(mesh);
-}
 
 /// "70 mm", "1/500", "f/4", "ISO 400", the lens, the date (3.x ShotInfo).
 pub fn shot_line(m: &PhotoInfo) -> Vec<String> {
@@ -1304,4 +1537,104 @@ pub fn fit_edge(ctx: &egui::Context) -> u32 {
     let ppp = ctx.pixels_per_point();
     let size = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
     ((size.x.max(size.y) * ppp).round() as u32).clamp(1024, 4096)
+}
+
+/// 3.x .seg.small with a count after each label (.seg-count): the Culling filter.
+fn filter_seg<'a>(ui: &mut Ui, value: &str, opts: &[(&'a str, String, usize)]) -> Option<&'a str> {
+    let font = FontId::proportional(13.0);
+    let mono = FontId::monospace(12.0);
+    let widths: Vec<(f32, f32)> = opts
+        .iter()
+        .map(|(_, l, n)| {
+            let a = ui.painter().layout_no_wrap(l.clone(), font.clone(), TEXT).size().x;
+            let b = ui.painter().layout_no_wrap(n.to_string(), mono.clone(), MUTED).size().x;
+            (a, b)
+        })
+        .collect();
+    let total: f32 = widths.iter().map(|(a, b)| a + b + 6.0 + 20.0).sum::<f32>() + 6.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total, 30.0), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(R2), widgets::PANEL2, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    let mut x = rect.left() + 3.0;
+    let mut out = None;
+    for ((k, l, n), (a, b)) in opts.iter().zip(widths) {
+        let w = a + b + 6.0 + 20.0;
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 3.0), egui::vec2(w, 24.0));
+        let resp = ui.interact(r, ui.scope_id().with(("fseg", *k)), Sense::click());
+        let on = value == *k;
+        if on {
+            ui.painter().rect_filled(r, CornerRadius::same(R), SEL);
+        }
+        let c = if on || resp.hovered() { TEXT } else { MUTED };
+        ui.painter().text(egui::pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, l, font.clone(), c);
+        ui.painter().text(egui::pos2(r.left() + 10.0 + a + 6.0, r.center().y), Align2::LEFT_CENTER, n.to_string(), mono.clone(), MUTED);
+        if resp.clicked() && !on {
+            out = Some(*k);
+        }
+        x += w;
+    }
+    out
+}
+
+/// A dark fade over the stage's edge (3.x .stage-top / .stage-bottom gradients, black at 50%).
+fn fade(p: &egui::Painter, r: egui::Rect, from_top: bool) {
+    let mut mesh = egui::Mesh::default();
+    let clear = egui::Color32::TRANSPARENT;
+    let dark = egui::Color32::from_black_alpha(128);
+    let (t, b) = if from_top { (dark, clear) } else { (clear, dark) };
+    mesh.colored_vertex(r.left_top(), t);
+    mesh.colored_vertex(r.right_top(), t);
+    mesh.colored_vertex(r.left_bottom(), b);
+    mesh.colored_vertex(r.right_bottom(), b);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    p.add(mesh);
+}
+
+/// The shot as 3.x's ShotInfo: "50mm  ·  1/200  ·  f/5  ·  ISO 16000  ·  lens  ·  2026-11-09 18:59".
+fn shot_info(m: &PhotoInfo) -> String {
+    let mut v = Vec::new();
+    if let Some(f) = m.focal_length {
+        v.push(format!("{}mm", f.round()));
+    }
+    if let Some(t) = m.exposure.filter(|t| *t > 0.0) {
+        v.push(widgets::shutter(t));
+    }
+    if let Some(f) = m.f_number {
+        v.push(format!("f/{}", (f * 10.0).round() / 10.0));
+    }
+    if let Some(i) = m.iso {
+        v.push(format!("ISO {}", i.round()));
+    }
+    if let Some(l) = &m.lens {
+        v.push(l.clone());
+    }
+    if let Some(t) = &m.taken_at {
+        if t.len() >= 16 {
+            v.push(format!("{}-{}-{} {}", &t[0..4], &t[5..7], &t[8..10], &t[11..16]));
+        }
+    }
+    v.join("  ·  ")
+}
+
+/// Shows a file in Explorer, selected.
+pub fn reveal(path: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = Path::new(path).parent().unwrap_or(Path::new(path));
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
+/// The name over the photo, as 3.x photoLabel: the file name without its extension
+/// (and a virtual copy's number).
+fn stage_label(p: &Photo) -> String {
+    let stem = Path::new(&p.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.name.clone());
+    match p.copy {
+        Some(n) => format!("{stem} · Copy {n}"),
+        None => stem,
+    }
 }

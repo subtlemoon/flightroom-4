@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-const CELL_W: f32 = 172.0;
-const CELL_H: f32 = 196.0;
+/// A grid cell (picture and caption), as 3.x photolib CELL.
+const CELL: f32 = 172.0;
 
 enum Msg {
     Progress(String, usize, usize),
@@ -43,6 +43,10 @@ pub struct Library {
     save_at: Option<Instant>,
     typed: String,
     scroll_to_focus: bool,
+    /// The folder whose "Remove from library?" is open.
+    confirm_remove: Option<String>,
+    /// The grid's columns, for the arrow keys.
+    cols: usize,
 }
 
 impl Library {
@@ -67,6 +71,8 @@ impl Library {
             save_at: None,
             typed: String::new(),
             scroll_to_focus: false,
+            confirm_remove: None,
+            cols: 1,
         };
         // Read again quietly: stars and keywords may have changed in Culling, 3.x or Lightroom.
         if !lib.data.folders.is_empty() {
@@ -151,32 +157,16 @@ impl Library {
             }
         }
         let mut action = None;
-        egui::Panel::left("lib-side").exact_size(220.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(12, 16))).show(ui, |ui| self.side(ui, sh));
-        egui::Panel::top("lib-bar").exact_size(64.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(16, 0))).show(ui, |ui| self.bar(ui, sh));
-        egui::Panel::bottom("lib-status").exact_size(28.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(16, 0))).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                let total = self.data.photos.len();
-                let mut s = format!("{} of {} photos", self.shown.len(), total);
-                if !self.selected.is_empty() {
-                    s += &format!(" · {} selected", self.selected.len());
-                }
-                ui.label(widgets::faint(s));
-                if let Some((f, d, n)) = &self.busy {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        widgets::bar(ui, *d as f32 / (*n).max(1) as f32, 120.0);
-                        ui.label(widgets::faint(format!("Reading {}", base_name(f))));
-                    });
-                }
-            });
-        });
-        if self.selected.len() == 1 {
-            egui::Panel::right("lib-info").exact_size(280.0).frame(egui::Frame::new().fill(BG2).inner_margin(16)).show(ui, |ui| self.info(ui, sh));
-        }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+        // 3.x .lib: 220 px of sources, the grid, 260 px of info (always there).
+        egui::Panel::left("lib-side").exact_size(220.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(8, 12))).show(ui, |ui| self.side(ui, sh));
+        egui::Panel::right("lib-info").exact_size(260.0).frame(egui::Frame::new().fill(BG).inner_margin(14)).show(ui, |ui| self.info(ui, sh));
+        egui::Panel::top("lib-bar").exact_size(64.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 12, right: 16, top: 0, bottom: 0 })).show(ui, |ui| self.bar(ui, sh));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(6, 0))).show(ui, |ui| {
             if let Some(a) = self.grid(ui, sh) {
                 action = Some(a);
             }
         });
+        self.remove_dialog(ui, sh);
         if action.is_none() {
             action = self.keys(ui, sh);
         }
@@ -185,63 +175,60 @@ impl Library {
 
     fn side(&mut self, ui: &mut Ui, sh: &mut Shared) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(egui::RichText::new("Library").font(theme::semibold(18.0)).color(TEXT));
-            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
             let all = self.data.photos.len();
             let on_all = sh.cfg.library.source == Source::All;
-            if widgets::nav_item(ui, "library", "All photos", on_all, true, Some(&all.to_string())).clicked() {
+            if lib_src(ui, Some("library"), "All photos", on_all, Some(all), false).clicked() {
                 self.set_source(sh, Source::All);
             }
-            ui.horizontal(|ui| {
-                widgets::section_label(ui, "Folders");
-            });
+            if lib_head(ui, "Folders", Some("Add a folder")) {
+                self.pick_folder(sh);
+            }
             let folders = self.data.folders.clone();
             for f in &folders {
                 let n = self.data.photos.iter().filter(|e| e.folder.eq_ignore_ascii_case(&f.path)).count();
                 let on = matches!(&sh.cfg.library.source, Source::Folder(p) if p.eq_ignore_ascii_case(&f.path));
-                let r = widgets::nav_item(ui, "folder", &base_name(&f.path), on, true, Some(&n.to_string())).on_hover_text(&f.path);
+                let r = lib_src(ui, Some("folder"), &base_name(&f.path), on, Some(n), false).on_hover_text(&f.path);
                 if r.clicked() {
                     self.set_source(sh, Source::Folder(f.path.clone()));
                 }
-                r.context_menu(|ui| {
-                    if ui.button("Open in Culling").clicked() {
-                        sh.pending = Some(Action::Cull { folder: f.path.clone(), id: String::new() });
-                        ui.close();
-                    }
-                    if ui.button("Read again").clicked() {
+                widgets::context_menu(&r, |ui| {
+                    widgets::menu_head(ui, &base_name(&f.path));
+                    if widgets::Item::new("Read again").icon("refresh").enabled(self.rx.is_none()).show(ui) {
                         self.index(sh, vec![f.path.clone()], Some(f.subfolders));
-                        ui.close();
                     }
-                    if ui.button("Remove from the library").on_hover_text("The photos stay where they are").clicked() {
-                        catalog::remove_folder(&mut self.data, &f.path);
-                        if matches!(&sh.cfg.library.source, Source::Folder(p) if p.eq_ignore_ascii_case(&f.path)) {
-                            sh.cfg.library.source = Source::All;
-                        }
-                        self.dirty = true;
-                        self.save_at = Some(Instant::now() - Duration::from_secs(5));
-                        ui.close();
+                    if widgets::Item::new("Include subfolders").checked(f.subfolders).enabled(self.rx.is_none()).show(ui) {
+                        self.index(sh, vec![f.path.clone()], Some(!f.subfolders));
+                    }
+                    if widgets::Item::new("Open in Culling").icon("photo").show(ui) {
+                        sh.pending = Some(Action::Cull { folder: f.path.clone(), id: String::new() });
+                    }
+                    if widgets::Item::new(if cfg!(windows) { "Show in Explorer" } else { "Show in Files" }).icon("folder").show(ui) {
+                        crate::cull::reveal(&Path::new(&f.path).join(".").to_string_lossy());
+                    }
+                    widgets::menu_sep(ui);
+                    if widgets::Item::new("Remove from library…").icon("trash").danger().show(ui) {
+                        self.confirm_remove = Some(f.path.clone());
                     }
                 });
             }
-            ui.add_space(4.0);
-            if widgets::nav_item(ui, "plus", "Add folder…", false, self.rx.is_none(), None).clicked() {
-                if let Some(f) = crate::app::pick_folder() {
-                    self.index(sh, vec![f], Some(true));
-                }
+            if folders.is_empty() {
+                lib_note(ui, "Add the folders your photos are in. They stay where they are; the Library only reads them.");
             }
             if !cfg!(windows) {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.typed).hint_text("Folder path").desired_width(f32::INFINITY));
+                ui.add_space(6.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut self.typed).hint_text("Folder path").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 5)));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.typed.is_empty() {
                     let f = std::mem::take(&mut self.typed);
                     self.index(sh, vec![f], Some(true));
                 }
             }
-            if !self.facets.keywords.is_empty() || matches!(sh.cfg.library.source, Source::Keyword(_)) {
-                widgets::section_label(ui, "Keywords");
-                let kws = facets(self.data.photos.iter()).keywords;
+            let kws = facets(self.data.photos.iter()).keywords;
+            if !kws.is_empty() {
+                lib_head(ui, "Keywords", None);
                 for (k, n) in kws {
                     let on = matches!(&sh.cfg.library.source, Source::Keyword(x) if x.eq_ignore_ascii_case(&k));
-                    if widgets::nav_item(ui, "check", &k, on, true, Some(&n.to_string())).clicked() {
+                    if lib_src(ui, None, &k, on, Some(n), true).clicked() {
                         self.set_source(sh, Source::Keyword(k.clone()));
                     }
                 }
@@ -251,6 +238,47 @@ impl Library {
                 ui.label(egui::RichText::new(e).color(WARN).size(12.0));
             }
         });
+    }
+
+    fn pick_folder(&mut self, sh: &Shared) {
+        if self.rx.is_some() {
+            return;
+        }
+        if let Some(f) = crate::app::pick_folder() {
+            self.index(sh, vec![f], Some(true));
+        }
+    }
+
+    /// "Remove … from the library?" (3.x removeFolder's confirm).
+    fn remove_dialog(&mut self, ui: &mut Ui, sh: &mut Shared) {
+        let Some(path) = self.confirm_remove.clone() else { return };
+        let mut close = false;
+        let m = egui::Modal::new(egui::Id::unique("lib-remove")).frame(egui::Frame::popup(ui.style()).inner_margin(24)).show(ui.ctx(), |ui| {
+            ui.set_width(400.0);
+            ui.label(egui::RichText::new(format!("Remove {} from the library?", base_name(&path))).font(theme::semibold(16.0)).color(TEXT));
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Its photos leave the Library. Nothing is deleted from your disk.").size(13.0).color(TEXT2));
+            ui.add_space(20.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::btn(ui, None, "Remove", widgets::Kind::Danger, false).clicked() {
+                    catalog::remove_folder(&mut self.data, &path);
+                    if matches!(&sh.cfg.library.source, Source::Folder(p) if p.eq_ignore_ascii_case(&path)) {
+                        sh.cfg.library.source = Source::All;
+                        sh.cfg.save();
+                    }
+                    self.selected.clear();
+                    self.dirty = true;
+                    self.save_at = Some(Instant::now() - Duration::from_secs(5));
+                    close = true;
+                }
+                if widgets::btn(ui, None, "Cancel", widgets::Kind::Normal, false).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close || m.should_close() {
+            self.confirm_remove = None;
+        }
     }
 
     fn set_source(&mut self, sh: &mut Shared, s: Source) {
@@ -265,152 +293,247 @@ impl Library {
         self.dirty = true;
     }
 
+    fn filtered(v: &View) -> bool {
+        !v.q.is_empty() || !v.camera.is_empty() || !v.lens.is_empty() || !v.date.is_empty() || !(v.stars == "all" || v.stars.is_empty()) || !v.edited.is_empty()
+    }
+
+    fn clear_filters(&mut self, sh: &mut Shared) {
+        let v = &mut sh.cfg.library;
+        v.q.clear();
+        v.camera.clear();
+        v.lens.clear();
+        v.date.clear();
+        v.stars = "all".into();
+        v.edited.clear();
+        sh.cfg.save();
+        self.dirty = true;
+    }
+
+    /// 3.x lib-bar: the source and its count, search, Camera / Lens / Date / Stars / Edited, the sort, refresh.
     fn bar(&mut self, ui: &mut Ui, sh: &mut Shared) {
         ui.horizontal_centered(|ui| {
-            let before = format!("{:?}", sh.cfg.library);
-            let v = &mut sh.cfg.library;
-            ui.add(egui::TextEdit::singleline(&mut v.q).hint_text("Search names, folders, cameras, lenses, keywords").desired_width(200.0).margin(egui::Margin::symmetric(10, 8)));
-            let stars_label = if v.stars == "all" || v.stars.is_empty() {
-                "Any stars".to_string()
-            } else if v.stars == "rated" {
-                "★ Rated".into()
-            } else if v.stars == "unrated" {
-                "Unrated".into()
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let v = &sh.cfg.library;
+            let title = match &v.source {
+                Source::Folder(p) => base_name(p),
+                Source::Keyword(k) => k.clone(),
+                _ => "All photos".into(),
+            };
+            let filtered = Self::filtered(v);
+            let in_source = if filtered {
+                let src = View { source: v.source.clone(), sort: "name".into(), ..Default::default() };
+                filter_photos(&self.data.photos, &src).len()
             } else {
-                star_filters().into_iter().find(|(k, _)| *k == v.stars).map_or("Stars".into(), |(_, l)| l)
+                self.shown.len()
             };
-            crate::widgets::Dd::from_id_salt("lib-stars").selected_text(stars_label).width(100.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut v.stars, "all".into(), "Any stars");
-                ui.selectable_value(&mut v.stars, "rated".into(), "★ Rated");
-                ui.selectable_value(&mut v.stars, "unrated".into(), "Unrated");
-                for (k, l) in star_filters() {
-                    ui.selectable_value(&mut v.stars, k, l);
+            let n = self.shown.len();
+            let sub = match &self.busy {
+                Some((f, d, t)) => format!("Reading {}… {} of {}", base_name(f), d + 1, t),
+                None if self.rx.is_some() => "Reading folders…".to_string(),
+                None => {
+                    let mut s = format!("{n}{} photo{}", if filtered { format!(" of {in_source}") } else { String::new() }, if n == 1 { "" } else { "s" });
+                    if !self.selected.is_empty() {
+                        s += &format!(" · {} selected", self.selected.len());
+                    }
+                    s
                 }
-            });
-            facet_combo(ui, "lib-camera", "Any camera", &mut v.camera, &self.facets.cameras, |s| s.to_string());
-            facet_combo(ui, "lib-lens", "Any lens", &mut v.lens, &self.facets.lenses, |s| s.to_string());
-            facet_combo(ui, "lib-date", "Any date", &mut v.date, &self.facets.dates, |s| if s.len() == 4 { s.to_string() } else { format!("   {}", date_label(s)) });
-            let edited = match v.edited.as_str() {
-                "yes" => "Edited",
-                "no" => "Not edited",
-                _ => "Edited or not",
             };
-            crate::widgets::Dd::from_id_salt("lib-edited").selected_text(edited).width(100.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut v.edited, String::new(), "Edited or not");
-                ui.selectable_value(&mut v.edited, "yes".into(), "Edited");
-                ui.selectable_value(&mut v.edited, "no".into(), "Not edited");
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new(&title).size(15.0).color(TEXT));
+                ui.label(egui::RichText::new(sub).size(12.0).color(MUTED));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, "refresh", "Read every folder again").clicked() {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let can = self.rx.is_none() && !self.data.folders.is_empty();
+                if ui.add_enabled_ui(can, |ui| widgets::icon_btn(ui, "refresh", "Read every folder again", false, 32.0, 16.0)).inner.clicked() {
                     self.index(sh, Vec::new(), None);
                 }
+                if filtered && widgets::btn(ui, None, "Clear", widgets::Kind::Ghost, true).clicked() {
+                    self.clear_filters(sh);
+                }
+                let before = format!("{:?}", sh.cfg.library);
                 let v = &mut sh.cfg.library;
                 let sort = SORTS.iter().find(|(k, _)| *k == v.sort).map_or("Newest first", |(_, l)| l);
-                crate::widgets::Dd::from_id_salt("lib-sort").selected_text(sort).width(110.0).show_ui(ui, |ui| {
+                bar_dd("lib-sort", sort, false, "Sort").show_ui(ui, |ui| {
                     for (k, l) in SORTS {
-                        ui.selectable_value(&mut v.sort, k.to_string(), *l);
+                        if widgets::Item::new(l).checked(v.sort == *k).show(ui) {
+                            v.sort = k.to_string();
+                        }
                     }
                 });
+                let edited = match v.edited.as_str() {
+                    "yes" => "Edited",
+                    "no" => "Not edited",
+                    _ => "Edited",
+                };
+                bar_dd("lib-edited", edited, !v.edited.is_empty(), "Edited in Develop or not").show_ui(ui, |ui| {
+                    for (k, l) in [("", "Edited or not"), ("yes", "Edited"), ("no", "Not edited")] {
+                        if widgets::Item::new(l).checked(v.edited == k).show(ui) {
+                            v.edited = k.into();
+                        }
+                    }
+                });
+                let any_stars = v.stars == "all" || v.stars.is_empty();
+                let stars = if any_stars {
+                    "Stars".to_string()
+                } else if v.stars == "rated" {
+                    "Rated".into()
+                } else if v.stars == "unrated" {
+                    "Unrated".into()
+                } else {
+                    star_filters().into_iter().find(|(k, _)| *k == v.stars).map_or("Stars".into(), |(_, l)| l)
+                };
+                bar_dd("lib-stars", &stars, !any_stars, "Stars").show_ui(ui, |ui| {
+                    let mut opts = vec![("all".to_string(), "Any stars".to_string()), ("rated".into(), "Rated".into()), ("unrated".into(), "Unrated".into())];
+                    opts.extend(star_filters());
+                    for (k, l) in opts {
+                        if widgets::Item::new(&l).checked(v.stars == k || (k == "all" && v.stars.is_empty())).show(ui) {
+                            v.stars = k;
+                        }
+                    }
+                });
+                facet_dd(ui, "lib-date", "Date", "Any date", &mut v.date, &self.facets.dates, |s| if s.len() == 4 { s.to_string() } else { format!("   {}", date_label(s)) });
+                facet_dd(ui, "lib-lens", "Lens", "Any lens", &mut v.lens, &self.facets.lenses, |s| s.to_string());
+                facet_dd(ui, "lib-camera", "Camera", "Any camera", &mut v.camera, &self.facets.cameras, |s| s.to_string());
+                search_box(ui, &mut v.q);
+                if format!("{:?}", sh.cfg.library) != before {
+                    sh.cfg.save();
+                    self.dirty = true;
+                }
             });
-            if format!("{:?}", sh.cfg.library) != before {
-                sh.cfg.save();
-                self.dirty = true;
-            }
         });
     }
 
     fn grid(&mut self, ui: &mut Ui, sh: &mut Shared) -> Option<Action> {
-        if self.data.folders.is_empty() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() / 3.0);
-                ui.label(egui::RichText::new("Your library is empty").font(theme::semibold(18.0)).color(TEXT));
-                ui.add_space(6.0);
-                ui.label(widgets::dim("Add a folder and every photo in it shows up here, with its stars and keywords."));
-                ui.add_space(16.0);
-                if widgets::primary(ui, "Add folder…").clicked() {
-                    if let Some(f) = crate::app::pick_folder() {
-                        self.index(sh, vec![f], Some(true));
-                    }
+        if self.data.photos.is_empty() && self.rx.is_none() {
+            hero(ui, |ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), Sense::hover());
+                ui.painter().rect(r, CornerRadius::same(16), widgets::PANEL2, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                theme::icon("library", 40.0, TEXT2).paint_at(ui, egui::Rect::from_center_size(r.center(), egui::vec2(40.0, 40.0)));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("All your photos, in one place").font(theme::semibold(20.0)).color(TEXT));
+                ui.label(egui::RichText::new("Add your photo folders to search them all at once by camera, lens, date, stars or keywords.").size(14.0).color(MUTED));
+                if widgets::btn(ui, Some("folder"), "Add a folder", widgets::Kind::Primary, false).clicked() {
+                    self.pick_folder(sh);
                 }
             });
             return None;
         }
         if self.shown.is_empty() {
-            ui.centered_and_justified(|ui| ui.label(widgets::dim(if self.rx.is_some() { "Reading your folders…" } else { "No photos match" })));
+            let filtered = Self::filtered(&sh.cfg.library);
+            let mut clear = false;
+            hero(ui, |ui| {
+                let t = if self.rx.is_some() { "Reading the Library…" } else { "No photos match" };
+                ui.label(egui::RichText::new(t).font(theme::semibold(20.0)).color(TEXT));
+                if filtered && self.rx.is_none() && widgets::btn(ui, None, "Clear the filters", widgets::Kind::Normal, true).clicked() {
+                    clear = true;
+                }
+            });
+            if clear {
+                self.clear_filters(sh);
+            }
             return None;
         }
         let ctx = ui.ctx().clone();
-        let width = ui.available_width() - 24.0;
-        let cols = ((width / CELL_W).floor() as usize).max(1);
-        let gap = (width - cols as f32 * CELL_W) / cols as f32;
+        let width = ui.available_width();
+        let cols = ((width / CELL).floor() as usize).max(1);
+        let cell_w = width / cols as f32;
         let rows = self.shown.len().div_ceil(cols);
         let mut action = None;
         let mut clicked: Option<(usize, egui::Modifiers, bool)> = None;
-        let mut rate: Option<(usize, i32)> = None;
+        let mut menu_act: Option<(usize, &'static str)> = None;
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if std::mem::take(&mut self.scroll_to_focus) {
             if let Some(f) = self.focus {
-                let row = (f / cols) as f32 * CELL_H;
+                let row = (f / cols) as f32 * CELL;
                 let off = ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("lib-off"))).unwrap_or(0.0);
                 let h = ui.available_height();
-                if row < off || row + CELL_H > off + h {
-                    area = area.vertical_scroll_offset((row - h / 2.0 + CELL_H / 2.0).max(0.0));
+                if row < off || row + CELL > off + h {
+                    area = area.vertical_scroll_offset((row - h / 2.0 + CELL / 2.0).max(0.0));
                 }
             }
         }
-        let out = area.show_rows(ui, CELL_H, rows, |ui, range| {
+        self.cols = cols;
+        let out = area.show_rows(ui, CELL, rows, |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             for row in range {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CELL_H), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CELL), Sense::hover());
                 for c in 0..cols {
                     let k = row * cols + c;
                     let Some(&i) = self.shown.get(k) else { break };
                     let e = &self.data.photos[i];
-                    let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + 12.0 + c as f32 * (CELL_W + gap) + gap / 2.0, rect.top() + 6.0), egui::vec2(CELL_W - 8.0, CELL_H - 12.0));
+                    // .lib-cell: 6 px in; the picture well, 4 px, a 16 px caption.
+                    let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + c as f32 * cell_w, rect.top()), egui::vec2(cell_w, CELL)).shrink(6.0);
                     let resp = ui.interact(cell, ui.scope_id().with(("lib-cell", k)), Sense::click());
                     let picked = self.selected.contains(&e.photo.id);
                     let p = ui.painter();
-                    if picked {
-                        p.rect(cell, CornerRadius::same(R2), SEL, Stroke::new(1.0, if self.focus == Some(k) { ACCENT } else { LINE2 }), egui::StrokeKind::Inside);
+                    let well = egui::Rect::from_min_max(cell.min, egui::pos2(cell.right(), cell.bottom() - 20.0));
+                    let fill = if picked {
+                        egui::Color32::from_gray(0x3a)
                     } else if resp.hovered() {
-                        p.rect_filled(cell, CornerRadius::same(R2), HOVER);
-                    }
-                    let well = egui::Rect::from_min_size(cell.min + egui::vec2(6.0, 6.0), egui::vec2(cell.width() - 12.0, cell.width() - 12.0));
-                    p.rect_filled(well, CornerRadius::same(R), WELL);
+                        egui::Color32::from_gray(0x33)
+                    } else {
+                        BG2
+                    };
+                    p.rect_filled(well, CornerRadius::same(R), fill);
+                    let inner = egui::Rect::from_center_size(well.center(), well.size() * 0.92);
                     if let Some(t) = sh.images.get(&ctx, &e.photo.id, Kind::Thumb) {
                         let a = t.size[0] as f32 / t.size[1] as f32;
-                        let s = (well.width() / a).min(well.height());
-                        t.paint(&p.with_clip_rect(well.intersect(p.clip_rect())), egui::Rect::from_center_size(well.center(), egui::vec2(s * a, s)));
+                        let s = (inner.width() / a).min(inner.height());
+                        t.paint(&p.with_clip_rect(well.intersect(p.clip_rect())), egui::Rect::from_center_size(inner.center(), egui::vec2(s * a, s)));
                     } else if sh.images.failed(&e.photo.id, Kind::Thumb) {
                         p.text(well.center(), Align2::CENTER_CENTER, "No preview", FontId::proportional(12.0), FAINT);
                     }
-                    let name = e.photo.label();
-                    let name_pos = egui::pos2(cell.left() + 8.0, well.bottom() + 12.0);
-                    let galley = p.layout(name, FontId::proportional(12.0), TEXT2, cell.width() - 16.0);
-                    let row1 = galley.rows.first().map(|r| r.text()).unwrap_or_default();
-                    p.text(name_pos, Align2::LEFT_CENTER, row1, FontId::proportional(12.0), TEXT2);
-                    let r = entry_rating(e);
-                    let stars: String = (0..5).map(|j| if j < r { '★' } else { '·' }).collect();
-                    p.text(egui::pos2(cell.left() + 8.0, well.bottom() + 28.0), Align2::LEFT_CENTER, if r > 0 { stars } else { String::new() }, FontId::proportional(11.0), STAR);
-                    if e.photo.developed {
-                        theme::icon("develop", 12.0, FAINT).paint_at(ui, egui::Rect::from_center_size(egui::pos2(cell.right() - 14.0, well.bottom() + 28.0), egui::vec2(12.0, 12.0)));
+                    if let Some(n) = e.photo.copy {
+                        let g = p.layout_no_wrap(format!("Copy {n}"), FontId::proportional(10.0), TEXT);
+                        let r = egui::Rect::from_min_size(well.left_top() + egui::vec2(6.0, 6.0), g.size() + egui::vec2(10.0, 4.0));
+                        p.rect_filled(r, CornerRadius::same(4), egui::Color32::from_black_alpha(150));
+                        p.galley(r.min + egui::vec2(5.0, 2.0), g, TEXT);
                     }
+                    if picked {
+                        p.rect_stroke(well, CornerRadius::same(R), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+                    }
+                    let cap_y = cell.bottom() - 8.0;
+                    let r = entry_rating(e);
+                    let mut stars_w = 0.0;
+                    if r > 0 {
+                        let g = p.layout_no_wrap("★".repeat(r as usize), FontId::proportional(11.0), STAR);
+                        stars_w = g.size().x + 6.0;
+                        p.galley(egui::pos2(cell.right() - 2.0 - g.size().x, cap_y - g.size().y / 2.0), g, STAR);
+                    }
+                    let mut job = egui::text::LayoutJob::simple_singleline(stem_label(&e.photo), FontId::proportional(11.0), TEXT2);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width() - 4.0 - stars_w);
+                    let g = p.layout_job(job);
+                    p.galley(egui::pos2(cell.left() + 2.0, cap_y - g.size().y / 2.0), g, TEXT2);
                     if resp.double_clicked() {
                         clicked = Some((k, egui::Modifiers::NONE, true));
                     } else if resp.clicked() {
                         clicked = Some((k, ui.input(|i| i.modifiers), false));
                     }
-                    resp.context_menu(|ui| {
-                        if ui.button("Open in Culling").clicked() {
-                            clicked = Some((k, egui::Modifiers::NONE, true));
-                            ui.close();
-                        }
-                        ui.separator();
-                        for n in (0..=5).rev() {
-                            let label = if n == 0 { "No stars".to_string() } else { "★".repeat(n as usize) };
-                            if ui.button(label).clicked() {
-                                rate = Some((k, n));
-                                ui.close();
+                    let resp = resp.on_hover_text(format!("{}\n{}", e.photo.label(), e.folder));
+                    if resp.secondary_clicked() && !picked {
+                        clicked = Some((k, egui::Modifiers::NONE, false));
+                    }
+                    let many = picked && self.selected.len() > 1;
+                    let n_sel = self.selected.len();
+                    let head = if many { format!("{n_sel} photos") } else { stem_label(&e.photo) };
+                    widgets::context_menu(&resp, |ui| {
+                        widgets::menu_head(ui, &head);
+                        if !many {
+                            if widgets::Item::new("Open in Culling").icon("photo").hint("Enter").show(ui) {
+                                menu_act = Some((k, "cull"));
                             }
+                            if widgets::Item::new("Open in Develop").icon("develop").hint("D").show(ui) {
+                                menu_act = Some((k, "develop"));
+                            }
+                            widgets::menu_sep(ui);
+                            if widgets::Item::new(if cfg!(windows) { "Show in Explorer" } else { "Show in Files" }).icon("folder").show(ui) {
+                                menu_act = Some((k, "reveal"));
+                            }
+                        } else if widgets::Item::new("Open in Develop").icon("develop").hint("D").show(ui) {
+                            menu_act = Some((k, "develop"));
                         }
                     });
                 }
@@ -418,21 +541,26 @@ impl Library {
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lib-off"), out.state.clamped_offset().y));
         if let Some((k, m, open)) = clicked {
-            let id = self.data.photos[self.shown[k]].photo.id.clone();
             if open {
-                let folder = Path::new(flightroom_core::library::photo_file(&id)).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-                action = Some(Action::Cull { folder, id });
+                action = Some(self.cull_action(k));
             } else {
                 self.click(k, m);
             }
         }
-        if let Some((k, n)) = rate {
-            if !self.selected.contains(&self.data.photos[self.shown[k]].photo.id) {
-                self.click(k, egui::Modifiers::NONE);
+        if let Some((k, what)) = menu_act {
+            match what {
+                "cull" => action = Some(self.cull_action(k)),
+                "develop" => action = Some(self.develop_action(k)),
+                _ => crate::cull::reveal(&flightroom_core::library::photo_file(&self.data.photos[self.shown[k]].photo.id)),
             }
-            self.rate(sh, n);
         }
         action
+    }
+
+    fn cull_action(&self, k: usize) -> Action {
+        let id = self.data.photos[self.shown[k]].photo.id.clone();
+        let folder = Path::new(flightroom_core::library::photo_file(&id)).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        Action::Cull { folder, id }
     }
 
     fn click(&mut self, k: usize, m: egui::Modifiers) {
@@ -470,26 +598,21 @@ impl Library {
         }
     }
 
+    /// 3.x photolib's keys: Ctrl+A, Esc, Enter (Culling), D (Develop), the rating keys from Settings;
+    /// and the arrows, which move the pick through the grid.
     fn keys(&mut self, ui: &mut Ui, sh: &mut Shared) -> Option<Action> {
-        if ui.ctx().memory(|m| m.focused().is_some()) || self.shown.is_empty() {
+        if ui.ctx().memory(|m| m.focused().is_some()) || self.shown.is_empty() || self.confirm_remove.is_some() || egui::Popup::is_any_open(ui.ctx()) {
             return None;
         }
-        let width = ui.ctx().content_rect().width() - 220.0 - if self.selected.len() == 1 { 280.0 } else { 0.0 } - 24.0;
-        let cols = ((width / CELL_W).floor() as isize).max(1);
+        let cols = self.cols.max(1) as isize;
         let ev = ui.input(|i| i.events.clone());
         for e in ev {
-            let egui::Event::Key { key, pressed: true, modifiers, .. } = e else { continue };
-            let n = match key {
-                Key::Num0 => Some(0),
-                Key::Num1 => Some(1),
-                Key::Num2 => Some(2),
-                Key::Num3 => Some(3),
-                Key::Num4 => Some(4),
-                Key::Num5 => Some(5),
-                _ => None,
-            };
-            if let Some(n) = n.filter(|_| !modifiers.command) {
-                self.rate(sh, n);
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { continue };
+            if modifiers.command && key == Key::A {
+                self.selected = self.shown.iter().map(|&i| self.data.photos[i].photo.id.clone()).collect();
+                continue;
+            }
+            if modifiers.command || modifiers.alt {
                 continue;
             }
             let step = match key {
@@ -505,86 +628,120 @@ impl Library {
                 self.scroll_to_focus = true;
                 continue;
             }
+            if key == Key::Escape {
+                self.selected.clear();
+                continue;
+            }
+            if self.selected.is_empty() {
+                continue;
+            }
+            let at = self.focus.filter(|&f| self.selected.contains(&self.data.photos[self.shown[f]].photo.id)).or_else(|| self.shown.iter().position(|&i| self.selected.contains(&self.data.photos[i].photo.id)));
             match key {
-                Key::A if modifiers.command => self.selected = self.shown.iter().map(|&i| self.data.photos[i].photo.id.clone()).collect(),
-                Key::Escape => self.selected.clear(),
-                Key::D if !modifiers.command => {
-                    if let Some(f) = self.focus {
+                Key::Enter => {
+                    if let Some(f) = at {
+                        return Some(self.cull_action(f));
+                    }
+                }
+                Key::D => {
+                    if let Some(f) = at {
                         return Some(self.develop_action(f));
                     }
                 }
-                Key::Enter => {
-                    if let Some(f) = self.focus {
-                        let id = self.data.photos[self.shown[f]].photo.id.clone();
-                        let folder = Path::new(flightroom_core::library::photo_file(&id)).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-                        return Some(Action::Cull { folder, id });
+                _ => {
+                    let name = key.name();
+                    let r = sh.cfg.keys.iter().take(6).position(|k| k == name).map(|i| if i == 5 { 0 } else { i as i32 + 1 });
+                    if let Some(n) = r.filter(|_| !repeat) {
+                        self.rate(sh, n);
                     }
                 }
-                _ => {}
             }
         }
         None
     }
 
-    /// The selected photo: bigger, with its stars and shooting details.
+    /// 3.x Info: the picked photo's details, its stars, keywords, and where to open it.
     fn info(&mut self, ui: &mut Ui, sh: &mut Shared) {
-        let Some(id) = self.selected.iter().next().cloned() else { return };
-        let Some(e) = self.data.photos.iter().find(|e| e.photo.id == id).cloned() else { return };
-        let ctx = ui.ctx().clone();
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, w * 0.75), Sense::hover());
-        ui.painter().rect_filled(rect, CornerRadius::same(R), WELL);
-        if let Some(t) = sh.images.get(&ctx, &e.photo.id, Kind::Thumb) {
-            let a = t.size[0] as f32 / t.size[1] as f32;
-            let s = (rect.width() / a).min(rect.height());
-            t.paint(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::vec2(s * a, s)));
+        let picked: Vec<usize> = self.shown.iter().copied().filter(|&i| self.selected.contains(&self.data.photos[i].photo.id)).collect();
+        if picked.is_empty() {
+            lib_note(ui, "Pick a photo to see its details, rate it and add keywords. Ctrl+click or Shift+click picks several.");
+            return;
         }
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(e.photo.label()).font(theme::semibold(14.0)).color(TEXT));
-        ui.label(widgets::faint(base_name(&e.folder)));
-        ui.add_space(8.0);
-        if let Some(n) = widgets::stars(ui, entry_rating(&e), 18.0, true) {
-            self.rate(sh, n);
-        }
-        ui.add_space(12.0);
-        let rows: Vec<(&str, String)> = [
-            ("Camera", camera_of(&e.shot)),
-            ("Lens", e.shot.lens.clone().unwrap_or_default()),
-            ("Taken", e.shot.taken_at.as_deref().filter(|t| t.len() >= 16).map(|t| format!("{}-{}-{} {}", &t[0..4], &t[5..7], &t[8..10], &t[11..16])).unwrap_or_default()),
-            ("Focal length", e.shot.focal_length.map(|f| format!("{} mm", (f * 10.0).round() / 10.0)).unwrap_or_default()),
-            ("Shutter", e.shot.exposure.filter(|t| *t > 0.0).map(widgets::shutter).unwrap_or_default()),
-            ("Aperture", e.shot.f_number.map(|f| format!("f/{}", (f * 10.0).round() / 10.0)).unwrap_or_default()),
-            ("ISO", e.shot.iso.map(|i| format!("{}", i.round())).unwrap_or_default()),
-            ("Size", format!("{:.1} MB", e.photo.size as f64 / 1e6)),
-        ]
-        .into_iter()
-        .filter(|(_, v)| !v.is_empty())
-        .collect();
-        egui::Grid::new("lib-info-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            for (k, v) in rows {
-                ui.label(widgets::faint(k));
-                ui.label(egui::RichText::new(v).size(13.0).color(TEXT2));
-                ui.end_row();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let one = (picked.len() == 1).then(|| self.data.photos[picked[0]].clone());
+            let title = one.as_ref().map_or(format!("{} photos", picked.len()), |e| stem_label(&e.photo));
+            ui.add(egui::Label::new(egui::RichText::new(title).font(theme::semibold(14.0)).color(TEXT)).wrap());
+            if let Some(e) = &one {
+                let settings = [
+                    e.shot.focal_length.map(|f| format!("{}mm", f.round())),
+                    e.shot.exposure.filter(|t| *t > 0.0).map(widgets::shutter),
+                    e.shot.f_number.map(|f| format!("f/{}", (f * 10.0).round() / 10.0)),
+                    e.shot.iso.map(|i| format!("ISO {}", i.round())),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("  ·  ");
+                let rows: Vec<(&str, String)> = [
+                    ("Camera", camera_of(&e.shot)),
+                    ("Lens", e.shot.lens.clone().unwrap_or_default()),
+                    ("Taken", e.shot.taken_at.as_deref().filter(|t| t.len() >= 16).map(|t| format!("{}-{}-{} {}", &t[0..4], &t[5..7], &t[8..10], &t[11..16])).unwrap_or_default()),
+                    ("Settings", settings),
+                    ("Folder", e.folder.clone()),
+                ]
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .collect();
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for (k, v) in rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 16.0), Sense::hover());
+                            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, k, FontId::proportional(12.0), MUTED);
+                            ui.add(egui::Label::new(egui::RichText::new(&v).size(12.0).color(TEXT2)).truncate()).on_hover_text(&v);
+                        });
+                    }
+                });
             }
-        });
-        if !e.photo.keywords.is_empty() {
-            widgets::section_label(ui, "Keywords");
-            ui.horizontal_wrapped(|ui| {
-                for k in &e.photo.keywords {
-                    egui::Frame::new().fill(RAISED).corner_radius(CornerRadius::same(R)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| ui.label(egui::RichText::new(k).size(12.0).color(TEXT2)));
-                }
-            });
-        }
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            if widgets::button(ui, "Open in Culling").clicked() {
-                let folder = Path::new(flightroom_core::library::photo_file(&id)).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-                sh.pending = Some(Action::Cull { folder, id: id.clone() });
+            lib_sec(ui, "Stars");
+            let ratings: Vec<i32> = picked.iter().map(|&i| entry_rating(&self.data.photos[i])).collect();
+            let rating = ratings.iter().all(|r| *r == ratings[0]).then_some(ratings[0]);
+            if let Some(n) = rate_pill(ui, rating, &sh.cfg.keys) {
+                self.rate(sh, if Some(n) == rating { 0 } else { n });
             }
-            if widgets::button(ui, "Develop (D)").clicked() {
-                if let Some(k) = self.shown.iter().position(|&i| self.data.photos[i].photo.id == id) {
-                    sh.pending = Some(self.develop_action(k));
+            lib_sec(ui, "Keywords");
+            let mut all: Vec<String> = Vec::new();
+            for &i in &picked {
+                for k in &self.data.photos[i].photo.keywords {
+                    if !all.iter().any(|x| x.eq_ignore_ascii_case(k)) {
+                        all.push(k.clone());
+                    }
                 }
+            }
+            if all.is_empty() {
+                ui.label(egui::RichText::new("None yet").size(12.0).color(MUTED));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for k in &all {
+                        egui::Frame::new().fill(SEL).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| ui.label(egui::RichText::new(k).size(12.0).color(TEXT)));
+                    }
+                });
+            }
+            ui.label(egui::RichText::new("Keywords come from the photos' sidecars, where Lightroom writes them.").size(12.0).color(MUTED));
+            if one.is_some() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let k = self.shown.iter().position(|&i| i == picked[0]).unwrap_or(0);
+                    if widgets::btn(ui, Some("photo"), "Culling", widgets::Kind::Normal, true).on_hover_text("Open in Culling (Enter)").clicked() {
+                        sh.pending = Some(self.cull_action(k));
+                    }
+                    if widgets::btn(ui, Some("develop"), "Develop", widgets::Kind::Primary, true).on_hover_text("Open in Develop (D)").clicked() {
+                        sh.pending = Some(self.develop_action(k));
+                    }
+                });
             }
         });
     }
@@ -603,20 +760,161 @@ impl Library {
     }
 }
 
-fn facet_combo(ui: &mut Ui, id: &str, any: &str, value: &mut String, items: &[(String, usize)], label: impl Fn(&str) -> String) {
+/// A bar dropdown (.lib-bar .dd): 30 px, 13 px, muted until a filter is set, at most 150 wide.
+fn bar_dd(id: &str, text: &str, on: bool, tip: &str) -> widgets::Dd {
+    let d = widgets::Dd::from_id_salt(id.to_string()).selected_text(text.to_string()).size(30.0, 13.0).on(on).tip(tip).height(360.0);
+    if text.chars().count() > 14 {
+        d.width(150.0)
+    } else {
+        d
+    }
+}
+
+/// Camera / Lens / Date: the bare name until one is picked, then the pick.
+fn facet_dd(ui: &mut Ui, id: &str, name: &str, any: &str, value: &mut String, items: &[(String, usize)], label: impl Fn(&str) -> String) {
     let shown = if value.is_empty() {
-        any.to_string()
+        name.to_string()
     } else if id == "lib-date" {
         date_label(value)
     } else {
         value.clone()
     };
-    crate::widgets::Dd::from_id_salt(id).selected_text(shown).width(100.0).height(360.0).show_ui(ui, |ui| {
-        ui.selectable_value(value, String::new(), any);
+    bar_dd(id, &shown, !value.is_empty(), name).show_ui(ui, |ui| {
+        if widgets::Item::new(any).checked(value.is_empty()).show(ui) {
+            value.clear();
+        }
         for (k, n) in items {
-            ui.selectable_value(value, k.clone(), format!("{}  ({n})", label(k)));
+            let l = label(k);
+            let h = n.to_string();
+            if widgets::Item::new(&l).hint(&h).checked(value == k).show(ui) {
+                *value = k.clone();
+            }
         }
     });
+}
+
+/// .search.lib-search: a 30 px box with the search icon; Esc empties it.
+fn search_box(ui: &mut Ui, q: &mut String) {
+    let w = 232.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::hover());
+    let id = egui::Id::unique("lib-search");
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    ui.painter().rect(rect, CornerRadius::same(R2), BG2, Stroke::new(1.0, if focused { white(140) } else { LINE2 }), egui::StrokeKind::Inside);
+    theme::icon("search", 14.0, MUTED).paint_at(ui, egui::Rect::from_center_size(egui::pos2(rect.left() + 18.0, rect.center().y), egui::vec2(14.0, 14.0)));
+    let inner = egui::Rect::from_min_max(egui::pos2(rect.left() + 32.0, rect.top()), egui::pos2(rect.right() - 8.0, rect.bottom()));
+    let r = ui.put(
+        inner,
+        egui::TextEdit::singleline(q).id(id).frame(egui::Frame::NONE).hint_text(egui::RichText::new("Search names, keywords, camera…").color(MUTED)).font(FontId::proportional(13.0)).vertical_align(egui::Align::Center).desired_width(inner.width()),
+    );
+    if r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        q.clear();
+        r.surrender_focus();
+    }
+}
+
+/// .lib-src: a 30 px row (26 px small) with an icon, the name and a count.
+fn lib_src(ui: &mut Ui, icon: Option<&str>, label: &str, on: bool, count: Option<usize>, small: bool) -> egui::Response {
+    let h = if small { 26.0 } else { 30.0 };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+    let hot = resp.hovered();
+    let p = ui.painter();
+    if on || hot {
+        p.rect_filled(rect, CornerRadius::same(R), SEL);
+    }
+    let mut x = rect.left() + 8.0;
+    if let Some(i) = icon {
+        theme::icon(i, 15.0, MUTED).paint_at(ui, egui::Rect::from_center_size(egui::pos2(x + 7.5, rect.center().y), egui::vec2(15.0, 15.0)));
+        x += 23.0;
+    }
+    let mut right = rect.right() - 8.0;
+    if let Some(n) = count {
+        let g = p.layout_no_wrap(n.to_string(), FontId::proportional(11.0), FAINT);
+        right -= g.size().x;
+        p.galley(egui::pos2(right, rect.center().y - g.size().y / 2.0), g, FAINT);
+        right -= 8.0;
+    }
+    let font = if on && !small { theme::semibold(13.0) } else { FontId::proportional(if small { 12.0 } else { 13.0 }) };
+    let color = if on || hot { TEXT } else { TEXT2 };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(10.0));
+    let g = p.layout_job(job);
+    p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, color);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// .lib-head: a 12 px heading with a tiny + on the right; true when the + is clicked.
+fn lib_head(ui: &mut Ui, text: &str, add: Option<&str>) -> bool {
+    ui.add_space(14.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    let r = rect.shrink2(egui::vec2(8.0, 0.0));
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, theme::semibold(12.0), TEXT2);
+    ui.add_space(4.0);
+    let Some(tip) = add else { return false };
+    let b = egui::Rect::from_center_size(egui::pos2(r.right() - 10.0, r.center().y), egui::vec2(22.0, 22.0));
+    let resp = ui.interact(b, ui.id().with(("lib-head", text)), Sense::click());
+    widgets::paint_icon_btn(ui, b, &resp, "plus", false, 14.0, true);
+    resp.on_hover_text(tip).clicked()
+}
+
+fn lib_note(ui: &mut Ui, text: &str) {
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(MUTED).line_height(Some(17.5))).wrap());
+    });
+}
+
+/// .lib-sec: 12 px semibold, 10 px above.
+fn lib_sec(ui: &mut Ui, text: &str) {
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(text).font(theme::semibold(12.0)).color(TEXT));
+}
+
+/// .stars.lib-rate: five 20 px stars on a 34 px well-coloured pill; a click gives that many.
+fn rate_pill(ui: &mut Ui, rating: Option<i32>, keys: &[String]) -> Option<i32> {
+    let w = 5.0 * 24.0 + 16.0 + if rating.is_none() { 44.0 } else { 0.0 };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 34.0), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(17), WELL, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    let mut out = None;
+    let hover = (1..=5).find(|n| {
+        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0 + (*n as f32 - 1.0) * 24.0, rect.top()), egui::vec2(24.0, 34.0));
+        ui.rect_contains_pointer(r)
+    });
+    for n in 1..=5 {
+        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0 + (n as f32 - 1.0) * 24.0, rect.top()), egui::vec2(24.0, 34.0));
+        let resp = ui.interact(r, ui.id().with(("lib-rate", n)), Sense::click());
+        let lit = match hover {
+            Some(h) => n <= h,
+            None => rating.is_some_and(|v| n <= v),
+        };
+        let c = if lit { STAR } else { white(56) };
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, "★", FontId::proportional(20.0), c);
+        let key = keys.get(n as usize - 1).cloned().unwrap_or_else(|| n.to_string());
+        if resp.on_hover_text(format!("{n} star{} (key {key})", if n > 1 { "s" } else { "" })).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            out = Some(n);
+        }
+    }
+    if rating.is_none() {
+        ui.painter().text(egui::pos2(rect.left() + 8.0 + 5.0 * 24.0 + 4.0, rect.center().y), Align2::LEFT_CENTER, "mixed", FontId::proportional(12.0), MUTED);
+    }
+    out
+}
+
+/// .hero-empty: centred, 480 wide, 64 px down, 12 px between.
+fn hero(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    ui.add_space(84.0);
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(480.0);
+        ui.spacing_mut().item_spacing.y = 12.0;
+        body(ui);
+    });
+}
+
+/// A photo's name as 3.x shows it: without the extension (and a virtual copy's number).
+fn stem_label(p: &Photo) -> String {
+    let stem = Path::new(&p.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| p.name.clone());
+    match p.copy {
+        Some(n) => format!("{stem} · Copy {n}"),
+        None => stem,
+    }
 }
 
 pub fn base_name(p: &str) -> String {
