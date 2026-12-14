@@ -1573,6 +1573,28 @@ mod shots {
                 settle(&mut h);
             }
             save(&mut h, "develop");
+            if want("develop-strip") {
+                // The wheel over the filmstrip, then a click on a photo in it.
+                h.event(egui::Event::PointerMoved(egui::pos2(700.0, 944.0)));
+                for _ in 0..8 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
+                for _ in 0..10 {
+                    h.step();
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                eprintln!("STRIP click");
+                let at = egui::pos2(500.0, 944.0);
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                h.step();
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+                for _ in 0..60 {
+                    h.step();
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                save(&mut h, "develop-strip");
+            }
             if want("develop-scroll") {
                 h.event(egui::Event::PointerMoved(egui::pos2(1450.0, 700.0)));
                 for _ in 0..8 {

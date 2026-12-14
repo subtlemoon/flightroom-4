@@ -176,6 +176,8 @@ pub struct Develop {
     /// The Stars… filter (3.x cull filter values: all, rated, unrated, stars:N+, stars:N).
     filter: String,
     scroll_strip: bool,
+    /// How far the filmstrip is scrolled (for keeping the photo in view).
+    strip_off: f32,
     pub(crate) mk: masking::Masking,
     /// AI Denoise running: tiles done, of how many, since when.
     dn_run: Option<(usize, usize, Instant)>,
@@ -234,6 +236,7 @@ impl Develop {
             preview: None,
             filter: "all".into(),
             scroll_strip: true,
+            strip_off: 0.0,
             mk: masking::Masking::new(ai),
             dn_run: None,
             denoise_wanted: false,
@@ -1613,11 +1616,18 @@ impl Develop {
         widgets::wheel_sideways(ui, ui.max_rect());
         let mut area = egui::ScrollArea::horizontal().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         if std::mem::take(&mut self.scroll_strip) {
+            // 3.x FilmstripRow: keeps the photo in view, moving the strip only
+            // when it's at an edge or off it (a click inside never moves it).
             let w = ui.available_width();
-            area =
-                area.horizontal_scroll_offset((cur_slot as f32 * CELL - w / 2.0 + CELL / 2.0).max(0.0));
+            let x = cur_slot as f32 * CELL;
+            let off = self.strip_off;
+            if x < off + CELL || x > off + w - 2.0 * CELL {
+                area = area.horizontal_scroll_offset((x - w / 2.0 + CELL / 2.0).max(0.0));
+            }
         }
+        let strip_off = &mut self.strip_off;
         area.show_viewport(ui, |ui, vp| {
+            *strip_off = vp.left();
             ui.set_min_size(egui::vec2(n as f32 * CELL, STRIP));
             let first = ((vp.left() / CELL).floor() as isize - 4).max(0) as usize;
             let last = (((vp.right() / CELL).ceil() as usize) + 4).min(n);
