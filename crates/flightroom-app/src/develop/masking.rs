@@ -1347,20 +1347,17 @@ impl Develop {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 for (mode, icon, label) in [("add", "plus", "Add"), ("subtract", "minus", "Subtract")] {
                                     let r = widgets::btn(ui, Some(icon), label, widgets::Kind::Ghost, true);
-                                    let open_now = self.mk.part_menu_for.as_ref().is_some_and(|x| x.0 == id && x.1 == mode);
-                                    if open_now {
-                                        egui::Popup::from_response(&r).open(true).frame(widgets::menu_frame()).gap(4.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                                            widgets::menu_style(ui);
-                                            ui.set_min_width(220.0);
-                                            self.part_menu(ui, Some((id.clone(), mode.to_string())));
-                                        });
-                                        if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) && !r.clicked() {
-                                            self.mk.part_menu_for = None;
-                                        }
+                                    // Asked for from the row's right-click menu: opened here.
+                                    if self.mk.part_menu_for.as_ref().is_some_and(|x| x.0 == id && x.1 == mode) {
+                                        self.mk.part_menu_for = None;
+                                        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
                                     }
-                                    if r.clicked() {
-                                        self.mk.part_menu_for = if open_now { None } else { Some((id.clone(), mode)) };
-                                    }
+                                    egui::Popup::menu(&r).frame(widgets::menu_frame()).gap(4.0).show(|ui| {
+                                        widgets::menu_style(ui);
+                                        ui.set_min_width(220.0);
+                                        ui.set_max_width(240.0);
+                                        self.part_menu(ui, Some((id.clone(), mode.to_string())));
+                                    });
                                 }
                             });
                         }

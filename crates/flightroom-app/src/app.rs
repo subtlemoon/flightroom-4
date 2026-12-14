@@ -50,6 +50,11 @@ impl Shared {
 
     /// Saves Develop settings to a photo's sidecar in the background (after any
     /// stars already waiting, so neither overwrites the other).
+    /// Keeps a developed thumbnail for the filmstrips (after any save already waiting).
+    pub fn keep_thumb(&mut self, id: String, sidecar: String, jpeg: Vec<u8>) {
+        let _ = self.writes.send(Write::Thumb(id, PathBuf::from(sidecar), jpeg));
+    }
+
     pub fn save_develop(&mut self, sidecar: String, x: flightroom_engine::save::Xmp) {
         let _ = self.writes.send(Write::Develop(PathBuf::from(sidecar), x));
     }
@@ -64,6 +69,8 @@ enum Write {
     Rate(Photo, i32),
     Develop(PathBuf, flightroom_engine::save::Xmp),
     Paste(PathBuf, serde_json::Map<String, serde_json::Value>),
+    /// A developed thumbnail (JPEG) for a photo, kept for its sidecar as it is once written.
+    Thumb(String, PathBuf, Vec<u8>),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -112,6 +119,8 @@ impl App {
         let (writes, jobs) = channel::<Write>();
         let (fail_tx, failed) = channel();
         let (p2, ctx) = (photos.clone(), cc.egui_ctx.clone());
+        let remade = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let remade2 = remade.clone();
         std::thread::Builder::new()
             .name("writes".into())
             .spawn(move || {
@@ -129,6 +138,13 @@ impl App {
                             .edit_sidecar(path, |old| crate::develop::copy::paste_into_sidecar(old, part))
                             .err()
                             .map(|e| format!("Couldn't save the edit: {e}")),
+                        Write::Thumb(id, sidecar, jpeg) => {
+                            if p2.save_developed(id, sidecar, jpeg).is_ok() {
+                                remade2.lock().unwrap().push(id.clone());
+                                ctx.request_repaint();
+                            }
+                            None
+                        }
                     };
                     if let Some(e) = err {
                         let _ = fail_tx.send(e);
@@ -173,7 +189,7 @@ impl App {
             _ => Tab::Home,
         };
         let mut sh = Shared {
-            images: Images::new(photos.clone()),
+            images: Images::new(photos.clone(), remade),
             photos,
             cfg,
             toast: None,
@@ -1622,6 +1638,19 @@ mod shots {
                 h.event(egui::Event::PointerMoved(egui::pos2(760.0, 640.0)));
                 settle(&mut h);
                 save(&mut h, "mask-brush");
+                // The selected mask's Add: its menu of tools.
+                click(&mut h, egui::pos2(116.0, 527.0));
+                quick(&mut h);
+                save(&mut h, "mask-addmenu");
+                h.key_press(egui::Key::Escape);
+                quick(&mut h);
+                // A strong edit: the filmstrip's thumbnail shows it once saved.
+                h.state_mut().develop.change(|s| s.set("exposure", -2.5), true);
+                for _ in 0..6 {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    settle(&mut h);
+                }
+                save(&mut h, "strip-developed");
                 // The right panel scrolled down to the sections.
                 h.event(egui::Event::PointerMoved(egui::pos2(1450.0, 700.0)));
                 for _ in 0..6 {

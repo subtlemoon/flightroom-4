@@ -22,6 +22,8 @@ const FIT_BUDGET: usize = 160 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     Thumb,
+    /// The thumbnail of the photo as developed (3.x develop/thumbs.js), kept on disk by Develop.
+    Developed,
     Fit(u32),
     Full,
 }
@@ -78,6 +80,10 @@ pub struct Images {
     wanted: Arc<Mutex<HashMap<Key, Instant>>>,
     tex: HashMap<Key, Tex>,
     tick: u64,
+    /// Developed photos' sidecars (their thumbnails are named after them), and photos whose
+    /// developed thumbnail was just made again (dropped here, so it's read again).
+    sidecars: Arc<Mutex<HashMap<String, PathBuf>>>,
+    remade: Arc<Mutex<Vec<String>>>,
     small: rayon::ThreadPool,
     big: rayon::ThreadPool,
     full: rayon::ThreadPool,
@@ -88,7 +94,7 @@ fn pool(n: usize, name: &'static str) -> rayon::ThreadPool {
 }
 
 impl Images {
-    pub fn new(photos: Arc<Photos>) -> Self {
+    pub fn new(photos: Arc<Photos>, remade: Arc<Mutex<Vec<String>>>) -> Self {
         let (tx, rx) = channel();
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         Images {
@@ -100,6 +106,8 @@ impl Images {
             wanted: Arc::new(Mutex::new(HashMap::new())),
             tex: HashMap::new(),
             tick: 0,
+            sidecars: Arc::new(Mutex::new(HashMap::new())),
+            remade,
             small: pool((cores / 2).clamp(2, 4), "thumbs"),
             big: pool(2, "previews"),
             full: pool(1, "full"),
@@ -109,6 +117,15 @@ impl Images {
     /// Takes in what the threads have decoded. Call once a frame.
     pub fn poll(&mut self, ctx: &Context) {
         self.tick += 1;
+        let remade = std::mem::take(&mut *self.remade.lock().unwrap());
+        for id in remade {
+            let key = Key { id, kind: Kind::Developed };
+            self.failed.remove(&key);
+            if !self.pending.contains(&key) {
+                self.tex.remove(&key);
+            }
+            ctx.request_repaint();
+        }
         while let Ok((key, done)) = self.rx.try_recv() {
             self.pending.remove(&key);
             self.wanted.lock().unwrap().remove(&key);
@@ -138,6 +155,22 @@ impl Images {
         None
     }
 
+    /// A filmstrip or grid thumbnail: the photo as developed when it has been edited and its
+    /// developed thumbnail is there (shown once read), else the camera's own (3.x Thumb).
+    pub fn thumb(&mut self, ctx: &Context, p: &flightroom_core::library::Photo) -> Option<&Tex> {
+        if p.developed {
+            self.sidecars.lock().unwrap().insert(p.id.clone(), PathBuf::from(&p.sidecar));
+            let key = Key { id: p.id.clone(), kind: Kind::Developed };
+            if self.tex.contains_key(&key) {
+                return self.get(ctx, &p.id, Kind::Developed);
+            }
+            if !self.failed.contains(&key) {
+                self.request(ctx, key);
+            }
+        }
+        self.get(ctx, &p.id, Kind::Thumb)
+    }
+
     /// Whether this picture couldn't be made (no preview in the file, or a broken one).
     pub fn failed(&self, id: &str, kind: Kind) -> bool {
         self.failed.contains(&Key { id: id.to_string(), kind })
@@ -161,12 +194,15 @@ impl Images {
         if !self.pending.insert(key.clone()) {
             return;
         }
-        let (photos, tx, ctx, wanted) = (self.photos.clone(), self.tx.clone(), ctx.clone(), self.wanted.clone());
+        let (photos, tx, ctx, wanted, sidecars) = (self.photos.clone(), self.tx.clone(), ctx.clone(), self.wanted.clone(), self.sidecars.clone());
         let kind = key.kind;
         let job = move || {
             let stale = wanted.lock().unwrap().get(&key).is_none_or(|t| t.elapsed() > Duration::from_millis(1500));
-            let out = if stale && key.kind == Kind::Thumb {
+            let out = if stale && matches!(key.kind, Kind::Thumb | Kind::Developed) {
                 Out::Skipped
+            } else if key.kind == Kind::Developed {
+                let side = sidecars.lock().unwrap().get(&key.id).cloned();
+                side.and_then(|s| developed(&photos, &key.id, &s)).map_or(Out::Failed, Out::Made)
             } else {
                 make(&photos, &key).map_or(Out::Failed, Out::Made)
             };
@@ -174,7 +210,7 @@ impl Images {
             ctx.request_repaint();
         };
         match kind {
-            Kind::Thumb => self.small.spawn(job),
+            Kind::Thumb | Kind::Developed => self.small.spawn(job),
             Kind::Fit(_) => self.big.spawn(job),
             Kind::Full => self.full.spawn(job),
         }
@@ -203,7 +239,7 @@ impl Images {
         let mut fulls: Vec<(u64, Key)> = Vec::new();
         for (k, t) in &self.tex {
             match k.kind {
-                Kind::Thumb => thumbs.push((t.used, k.clone())),
+                Kind::Thumb | Kind::Developed => thumbs.push((t.used, k.clone())),
                 Kind::Fit(e) if e != fit_edge && !keep.contains(&k.id) => fits.push((0, k.clone())),
                 Kind::Fit(_) => fits.push((t.used, k.clone())),
                 Kind::Full => fulls.push((t.used, k.clone())),
@@ -216,7 +252,7 @@ impl Images {
             list.sort_by_key(|(u, _)| *u);
             let n = list.len() - max;
             for (_, k) in list.iter().take(n) {
-                if !keep.contains(&k.id) || k.kind == Kind::Thumb {
+                if !keep.contains(&k.id) || matches!(k.kind, Kind::Thumb | Kind::Developed) {
                     self.tex.remove(k);
                 }
             }
@@ -247,6 +283,19 @@ pub fn rotation(orientation: u32) -> u32 {
     }
 }
 
+/// A developed thumbnail from disk: 4.0's, or the one 3.x made for the sidecar as it is (same name).
+fn developed(photos: &Photos, id: &str, sidecar: &std::path::Path) -> Option<Decoded> {
+    let mine = photos.developed_path(id, sidecar);
+    let bytes = std::fs::read(&mine).ok().or_else(|| {
+        if std::env::var("FR4_HOME").is_ok() {
+            return None;
+        }
+        let old = dirs::data_local_dir()?.join("com.jaewon.flightroom").join("thumbs");
+        std::fs::read(flightroom_core::library::developed_path_in(&old, id, sidecar)).ok()
+    })?;
+    Some(tiles(decode_jpeg(&bytes)?))
+}
+
 fn make(photos: &Photos, key: &Key) -> Option<Decoded> {
     let file = PathBuf::from(photo_file(&key.id));
     let turn = photos.info(&file).map_or(0, |(_, i)| rotation(i.orientation));
@@ -266,6 +315,7 @@ fn make(photos: &Photos, key: &Key) -> Option<Decoded> {
         },
         Kind::Fit(edge) => formats::shrink(&decode_jpeg(&photos.preview(&file)?)?, edge as usize),
         Kind::Full => decode_jpeg(&photos.preview(&file)?)?,
+        Kind::Developed => return None,
     };
     let pic = turn_picture(pic, turn);
     Some(tiles(pic))

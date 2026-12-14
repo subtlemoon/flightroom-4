@@ -545,7 +545,7 @@ impl Library {
                     };
                     p.rect_filled(well, CornerRadius::same(R), fill);
                     let inner = egui::Rect::from_center_size(well.center(), well.size() * 0.92);
-                    if let Some(t) = sh.images.get(&ctx, &e.photo.id, Kind::Thumb) {
+                    if let Some(t) = sh.images.thumb(&ctx, &e.photo) {
                         let a = t.size[0] as f32 / t.size[1] as f32;
                         let s = (inner.width() / a).min(inner.height());
                         t.paint(&p.with_clip_rect(well.intersect(p.clip_rect())), egui::Rect::from_center_size(inner.center(), egui::vec2(s * a, s)));

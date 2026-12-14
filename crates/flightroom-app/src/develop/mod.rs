@@ -155,6 +155,10 @@ pub struct Develop {
     pub(super) picking: bool,
     /// The shown picture's pixels while Point Color samples from it.
     shown_px: Option<(u32, u32, Vec<u8>, Place)>,
+    /// The filmstrip's developed thumbnail (3.x develop/thumbs.js): wanted from this draw on
+    /// (after an edit), and the latest clean fitted picture made small (photo id, draw, JPEG).
+    thumb_after: Option<u64>,
+    thumb: Option<(String, u64, Vec<u8>)>,
     undo: Vec<Settings>,
     redo: Vec<Settings>,
     /// The settings at the start of a drag (one undo step for the whole drag).
@@ -215,6 +219,8 @@ impl Develop {
             curve_drag: None,
             picking: false,
             shown_px: None,
+            thumb_after: None,
+            thumb: None,
             undo: Vec::new(),
             redo: Vec::new(),
             drag_start: None,
@@ -547,6 +553,13 @@ impl Develop {
                         self.set_preview(&ctx, &rgba, w as usize, h as usize);
                     }
                     self.shown_px = self.mk.sampling.then(|| (w, h, rgba.clone(), place));
+                    // Clean (no Before, mask colour, clipping or crop frame) and after an edit: made small for the filmstrips.
+                    let clean = self.sent.as_ref().is_some_and(|s| !s.3 && s.4.is_none() && !s.5 && s.6.is_none());
+                    if place == Place::Fit && clean && self.thumb_after.is_some_and(|g| gen >= g) {
+                        if let Some(j) = thumb_jpeg(&rgba, w as usize, h as usize) {
+                            self.thumb = Some((id.clone(), gen, j));
+                        }
+                    }
                     let before = self.sent.as_ref().is_some_and(|s| s.3);
                     match &mut self.shown {
                         Some(s) if s.size == [w, h] => {
@@ -675,6 +688,8 @@ impl Develop {
             self.drag_start = Some(o.s.clone());
         }
         f(&mut o.s);
+        self.thumb_after = Some(self.gen + 1);
+        self.thumb = None;
         if done {
             if let Some(before) = self.drag_start.take() {
                 self.undo.push(before);
@@ -705,6 +720,16 @@ impl Develop {
                 self.flush_soon(sh);
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        // Saved, and drawn since the last edit: the filmstrips get the photo as developed.
+        if self.save_at.is_none() && self.drag_start.is_none() {
+            if let (Some(o), Some((tid, _, _))) = (&self.open, &self.thumb) {
+                if *tid == o.id && o.problem.is_none() {
+                    let (_, _, jpeg) = self.thumb.take().unwrap();
+                    self.thumb_after = None;
+                    sh.keep_thumb(o.id.clone(), o.sidecar.clone(), jpeg);
+                }
             }
         }
         self.file_cmd(sh, &ctx);
@@ -1608,7 +1633,7 @@ impl Develop {
                 let is_picked = picked.contains(&p.id) && k != cur;
                 let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
                 painter.rect_filled(r, CornerRadius::same(R2), if is_picked { STAGE } else { WELL });
-                if let Some(t) = sh.images.get(&ctx, &p.id, Kind::Thumb) {
+                if let Some(t) = sh.images.thumb(&ctx, p) {
                     let a = t.size[0] as f32 / t.size[1] as f32;
                     let inner = egui::Rect::from_center_size(r.center(), egui::vec2(84.0, 84.0));
                     let sc = (inner.width() / a).min(inner.height());
@@ -1757,6 +1782,36 @@ impl Develop {
     }
 }
 
+
+/// A developed thumbnail (3.x THUMB_EDGE 320 px, JPEG 0.85) from a drawn picture (RGBA, top row first).
+fn thumb_jpeg(rgba: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return None;
+    }
+    let k = (320.0 / w.max(h) as f64).min(1.0);
+    let (nw, nh) = (((w as f64 * k).round() as usize).max(8), ((h as f64 * k).round() as usize).max(8));
+    let mut rgb = Vec::with_capacity(nw * nh * 3);
+    for y in 0..nh {
+        let (y0, y1) = (y * h / nh, ((y + 1) * h / nh).max(y * h / nh + 1));
+        for x in 0..nw {
+            let (x0, x1) = (x * w / nw, ((x + 1) * w / nw).max(x * w / nw + 1));
+            let mut c = [0u32; 3];
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let i = (yy * w + xx) * 4;
+                    for k in 0..3 {
+                        c[k] += rgba[i + k] as u32;
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            rgb.extend(c.iter().map(|v| (v / n) as u8));
+        }
+    }
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 85).encode(&rgb, nw as u16, nh as u16, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(out)
+}
 
 /// 3.x cull/filter.js inFilter.
 fn in_filter(f: &str, r: i32) -> bool {

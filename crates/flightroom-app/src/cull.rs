@@ -1342,7 +1342,7 @@ impl Cull {
                 let picked = self.selected.contains(&p.id);
                 let painter = ui.painter();
                 painter.rect_filled(r, CornerRadius::same(R), if picked && k != cur { STAGE } else { WELL });
-                if let Some(t) = sh.images.get(&ctx, &p.id, Kind::Thumb) {
+                if let Some(t) = sh.images.thumb(&ctx, &p) {
                     let s = t.size;
                     let a = s[0] as f32 / s[1] as f32;
                     let inner = r.shrink(2.0);

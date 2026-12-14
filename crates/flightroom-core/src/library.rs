@@ -107,6 +107,14 @@ pub fn clean(p: &str) -> PathBuf {
     }
 }
 
+/// A developed thumbnail's place in a thumbnails folder (3.x's own folder too: same names).
+pub fn developed_path_in(dir: &Path, id: &str, sidecar: &Path) -> PathBuf {
+    let key = file_key(sidecar).unwrap_or_else(|_| "none".into());
+    let mut h = Sha1::new();
+    h.update(format!("developed|{id}|{key}").as_bytes());
+    dir.join(format!("d{}.jpg", hex::encode(h.finalize())))
+}
+
 fn file_key(p: &Path) -> std::io::Result<String> {
     let st = fs::metadata(p)?;
     let mtime = st.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis()).unwrap_or(0);
@@ -169,6 +177,19 @@ impl Photos {
         let mut h = Sha1::new();
         h.update(format!("{}|{}", p.to_string_lossy(), key).as_bytes());
         self.thumbs.join(format!("{}.jpg", hex::encode(h.finalize())))
+    }
+
+    /// Where the thumbnail of a photo as developed is kept (3.x photos.rs developed_path): named
+    /// after the photo (or virtual copy) and its sidecar as it is now, so an edit made anywhere
+    /// else leaves it unused until it's made again.
+    pub fn developed_path(&self, id: &str, sidecar: &Path) -> PathBuf {
+        developed_path_in(&self.thumbs, id, sidecar)
+    }
+
+    /// Keeps a developed thumbnail (JPEG) for the photo's sidecar as it is now.
+    pub fn save_developed(&self, id: &str, sidecar: &Path, jpeg: &[u8]) -> std::io::Result<()> {
+        fs::create_dir_all(&self.thumbs)?;
+        atomic_write(&self.developed_path(id, sidecar), jpeg)
     }
 
     fn converted_path(&self, p: &Path, key: &str) -> PathBuf {
