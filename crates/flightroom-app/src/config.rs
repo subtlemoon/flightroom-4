@@ -90,8 +90,13 @@ pub struct Config {
     pub sidebar: bool,
     /// Develop's right panel (F8).
     pub panel: bool,
-    /// The page Flightroom opens on (3.x Settings > Start page): "home" | "cull" | "develop" | "library" | "mygear" | "catalog" | "news" | "group:<id>".
+    /// The page Flightroom opens on (3.x Settings > Start page): "last" (where it was left) | "home" | "cull" | "develop" | "library" | "mygear" | "catalog" | "news" | "group:<id>".
     pub start_page: String,
+    /// Where it was left, for "last": the photo open in Culling or Develop, and the gear page.
+    pub last_photo: String,
+    pub last_gear: String,
+    /// The window as it was left: size and place (points), maximized, full screen.
+    pub window: Option<Window>,
     /// Rating keys (3.x cull/keys.js): stars 1-5, then clear, then zoom.
     pub keys: Vec<String>,
     /// AI grade's options: Subtle 0.6, Normal 1, Strong 1.4; grade the subject; look at the photo first.
@@ -138,6 +143,9 @@ impl Default for Config {
             sidebar: true,
             panel: true,
             start_page: "home".into(),
+            last_photo: String::new(),
+            last_gear: String::new(),
+            window: None,
             keys: default_keys(),
             mood_strength: 1.0,
             mood_subject: true,
@@ -167,6 +175,16 @@ pub fn default_keys() -> Vec<String> {
 }
 
 pub const ZOOM_LEVELS: [u32; 5] = [50, 100, 200, 300, 400];
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Window {
+    pub w: f32,
+    pub h: f32,
+    pub x: f32,
+    pub y: f32,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
 
 impl Config {
     fn file() -> PathBuf {

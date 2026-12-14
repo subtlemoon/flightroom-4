@@ -1602,6 +1602,11 @@ impl Develop {
         }
     }
 
+    /// The photo open now.
+    pub fn current_id(&self) -> Option<String> {
+        self.list.get(self.cur).map(|p| p.id.clone())
+    }
+
     fn filmstrip(&mut self, ui: &mut Ui, sh: &mut Shared) {
         let ctx = ui.ctx().clone();
         let cur = self.cur;

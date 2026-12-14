@@ -98,6 +98,10 @@ pub struct App {
     /// Library and Culling open the same folder: the folder each had last frame,
     /// and one picked in the Library that Culling opens when it's next shown.
     link: FolderLink,
+    /// Started on "last open screen" in Develop: opens it once Culling has the folder.
+    resume_develop: bool,
+    /// The window as it is (its size and place kept from before it was maximized).
+    window: Option<crate::config::Window>,
 }
 
 #[derive(Default)]
@@ -167,7 +171,26 @@ impl App {
         flightroom_engine::params::Settings::set_start_profile(&cfg.start_profile_dev);
         // The page it opens on (3.x Settings > Start page).
         let mut start_gear = None;
-        let tab = match cfg.start_page.as_str() {
+        // "Last open screen": the tab it was left on (Settings isn't one).
+        let last = cfg.start_page == "last";
+        let page = if last {
+            match cfg.tab.as_str() {
+                "gear" => match crate::gearui::Page::from_key(&cfg.last_gear) {
+                    Some(p) => {
+                        start_gear = Some(p);
+                        "gear-page"
+                    }
+                    None => "mygear",
+                },
+                t => t,
+            }
+            .to_string()
+        } else {
+            cfg.start_page.clone()
+        };
+        let resume = (last && matches!(page.as_str(), "cull" | "develop")).then(|| (cfg.recent.first().cloned(), cfg.last_photo.clone(), page == "develop"));
+        let tab = match page.as_str() {
+            "gear-page" => Tab::Gear,
             "cull" | "develop" => Tab::Cull,
             "library" => Tab::Library,
             "mygear" => {
@@ -207,8 +230,13 @@ impl App {
         let ai = sh.ai.clone();
         let mut cull = Cull::new();
         // FR4_OPEN=<folder> opens it in Culling at the start (for testing).
+        let mut resume_develop = false;
         if let Ok(f) = std::env::var("FR4_OPEN") {
             cull.open(&mut sh, &f, None);
+        } else if let Some((Some(folder), photo, dev)) = resume {
+            // The folder and photo it was left on; Develop opens once Culling has them.
+            cull.open(&mut sh, &folder, (!photo.is_empty()).then_some(photo.as_str()));
+            resume_develop = dev;
         }
         App {
             sh,
@@ -235,6 +263,8 @@ impl App {
             },
             away: None,
             link: FolderLink::default(),
+            resume_develop,
+            window: None,
         }
         .linked()
     }
@@ -526,6 +556,47 @@ impl App {
             self.sh.cfg.tab = name.into();
             self.sh.cfg.save();
         }
+    }
+
+    /// Keeps the window's size and place (while it isn't maximized or full
+    /// screen, so a restore goes back to them), and whether it is.
+    fn track_window(&mut self, ctx: &egui::Context) {
+        let w = ctx.input(|i| {
+            let v = i.viewport();
+            let (max, full) = (v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false));
+            let mut w = self.window.or(self.sh.cfg.window).unwrap_or(crate::config::Window { w: 1440.0, h: 900.0, x: f32::MIN, y: f32::MIN, maximized: false, fullscreen: false });
+            if !max && !full {
+                if let Some(r) = v.inner_rect {
+                    w.w = r.width();
+                    w.h = r.height();
+                }
+                if let Some(r) = v.outer_rect {
+                    w.x = r.left();
+                    w.y = r.top();
+                }
+            }
+            w.maximized = max;
+            w.fullscreen = full;
+            w
+        });
+        self.window = Some(w);
+    }
+
+    /// Where Flightroom was left (for Settings > Start page "Last open screen") and its window.
+    fn remember(&mut self) {
+        let photo = match self.tab {
+            Tab::Develop => self.develop.current_id(),
+            Tab::Cull => self.cull.current_id(),
+            _ => None,
+        };
+        if let Some(p) = photo {
+            self.sh.cfg.last_photo = p;
+        }
+        self.sh.cfg.last_gear = self.gear.page.key();
+        if self.window.is_some() {
+            self.sh.cfg.window = self.window;
+        }
+        self.sh.cfg.save();
     }
 
     /// Lightroom's panel keys (3.x App.jsx): F7 the left panel, F8 the right, F6 the filmstrip,
@@ -996,7 +1067,7 @@ impl App {
                         widgets::card(ui, |ui| {
                             sec_title(ui, "Start page");
                             let groups: Vec<(String, String)> = self.gear.g.groups().iter().map(|g| (format!("group:{}", g["id"].as_str().unwrap_or("")), g["name"].as_str().unwrap_or("").to_string())).collect();
-                            let pages = [("home", "Home"), ("cull", "Culling"), ("develop", "Develop"), ("library", "Library"), ("mygear", "My Gear"), ("catalog", "Catalog"), ("news", "News")];
+                            let pages = [("last", "Last open screen"), ("home", "Home"), ("cull", "Culling"), ("develop", "Develop"), ("library", "Library"), ("mygear", "My Gear"), ("catalog", "Catalog"), ("news", "News")];
                             let mut sp = self.sh.cfg.start_page.clone();
                             let label = pages.iter().find(|p| p.0 == sp).map(|p| p.1.to_string()).or_else(|| groups.iter().find(|g| g.0 == sp).map(|g| g.1.clone())).unwrap_or_else(|| "Home".into());
                             update_row(ui, |ui| {
@@ -1175,12 +1246,24 @@ fn fmt_bytes(b: u64) -> String {
 impl eframe::App for App {
     /// A downloaded update installs silently once the window has closed.
     fn on_exit(&mut self) {
+        self.remember();
         self.updates.install(false);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sh.images.poll(&ctx);
+        self.track_window(&ctx);
+        if self.resume_develop && self.tab == Tab::Cull {
+            if self.cull.scanned() {
+                self.resume_develop = false;
+                if let Some(a) = self.cull.develop_list() {
+                    self.sh.pending = Some(a);
+                }
+            }
+        } else {
+            self.resume_develop = false;
+        }
         while let Ok(e) = self.sh.failed.try_recv() {
             self.sh.say(e);
         }
@@ -2132,6 +2215,40 @@ mod shots {
             settle(&mut h);
         }
         save(&mut h, "denoise-done");
+    }
+
+    /// Start page "Last open screen": Develop opens again on the photo it was left on.
+    /// FR4_HOME=<empty dir> FR4_SHOOT=<folder of photos> FR4_SHOTS=<out dir>
+    #[test]
+    #[ignore]
+    fn resume_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let build = || egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        let mut h = build();
+        {
+            let app = h.state_mut();
+            app.sh.cfg.start_page = "last".into();
+            app.switch(Tab::Cull);
+            app.cull.open(&mut app.sh, &shoot, None);
+        }
+        settle(&mut h);
+        h.key_press(egui::Key::ArrowRight);
+        h.key_press(egui::Key::ArrowRight);
+        h.key_press(egui::Key::D);
+        for _ in 0..4 {
+            settle(&mut h);
+        }
+        assert!(h.state().tab == Tab::Develop);
+        let left = h.state().develop.current_id().unwrap();
+        h.state_mut().remember();
+        drop(h);
+        let mut h = build();
+        for _ in 0..4 {
+            settle(&mut h);
+        }
+        save(&mut h, "resume");
+        assert!(h.state().tab == Tab::Develop, "opens in Develop again");
+        assert_eq!(h.state().develop.current_id().unwrap(), left);
     }
 
     /// FR4_HOME=<empty dir> FR4_AI=<models> FR4_SHOOT=<folder with one subfolder of photos> FR4_SHOTS=<out dir> [FR4_MOOD=words]

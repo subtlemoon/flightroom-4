@@ -430,6 +430,15 @@ impl Cull {
         !self.shown.is_empty()
     }
 
+    /// The folder's photos are in (the scan is done).
+    pub fn scanned(&self) -> bool {
+        self.folder.is_some() && self.scan.is_none()
+    }
+
+    pub fn current_id(&self) -> Option<String> {
+        self.current().map(|p| p.id.clone())
+    }
+
     pub fn develop_list(&self) -> Option<crate::library_view::Action> {
         self.develop_action()
     }

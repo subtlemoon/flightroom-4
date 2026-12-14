@@ -20,6 +20,35 @@ pub enum Page {
     Kit(String, String),
 }
 
+impl Page {
+    /// As kept in settings.json ("mine", "catalog", "news", "group:<id>", "kit:<group>:<kit>").
+    pub fn key(&self) -> String {
+        match self {
+            Page::Mine => "mine".into(),
+            Page::Catalog => "catalog".into(),
+            Page::News => "news".into(),
+            Page::Group(g) => format!("group:{g}"),
+            Page::Kit(g, k) => format!("kit:{g}:{k}"),
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Page> {
+        Some(match s {
+            "mine" => Page::Mine,
+            "catalog" => Page::Catalog,
+            "news" => Page::News,
+            _ => {
+                if let Some(g) = s.strip_prefix("group:") {
+                    Page::Group(g.into())
+                } else {
+                    let (g, k) = s.strip_prefix("kit:")?.split_once(':')?;
+                    Page::Kit(g.into(), k.into())
+                }
+            }
+        })
+    }
+}
+
 struct Filter {
     q: String,
     typ: &'static str,
