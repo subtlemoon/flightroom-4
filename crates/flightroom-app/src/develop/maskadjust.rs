@@ -269,12 +269,14 @@ impl Develop {
                 if p["placed"] == json!(false) {
                     "Drag on the photo, from where the change is full to where it fades out."
                 } else {
-                    "Drag the end dots to stretch it, the middle dot to move it. Drag anywhere else to draw it again."
+                    "Drag the end dots to stretch it, the middle dot to move it."
                 },
             ),
             "radial" => {
                 if p["placed"] == json!(false) {
                     note(ui, "Drag on the photo from the centre outward.");
+                } else {
+                    note(ui, "Drag the centre to move it, the side dots to size it, the top dot to rotate it (Shift snaps to 15°).");
                 }
                 if let Some(c) = panels::slider(ui, "rad-feather", "Feather", p["feather"].as_f64().unwrap_or(50.0), 0.0, 100.0, 50.0, 1.0, 0, false, true) {
                     set(self, vec![("feather", json!(c.value))], c.done);

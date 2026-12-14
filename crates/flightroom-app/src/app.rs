@@ -1630,6 +1630,22 @@ mod shots {
                 drag(&mut h, &line);
                 settle(&mut h);
                 save(&mut h, "mask-linear");
+                // A drag off the handles leaves the placed gradient alone.
+                let away: Vec<egui::Pos2> = (0..=6).map(|i| egui::pos2(500.0 + i as f32 * 30.0, 650.0)).collect();
+                drag(&mut h, &away);
+                settle(&mut h);
+                save(&mut h, "mask-linear-kept");
+                // Shift+M: a radial, drawn, then turned by its top dot.
+                h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::M);
+                quick(&mut h);
+                let out: Vec<egui::Pos2> = (0..=6).map(|i| egui::pos2(800.0 + i as f32 * 30.0, 500.0 + i as f32 * 16.0)).collect();
+                drag(&mut h, &out);
+                settle(&mut h);
+                save(&mut h, "mask-radial");
+                let turn: Vec<egui::Pos2> = (0..=6).map(|i| egui::pos2(800.0 + i as f32 * 15.0, 374.0 + i as f32 * 6.0)).collect();
+                drag(&mut h, &turn);
+                settle(&mut h);
+                save(&mut h, "mask-radial-turn");
                 // K: a brush; a stroke across the photo, the cursor left over it.
                 h.key_press(egui::Key::K);
                 quick(&mut h);

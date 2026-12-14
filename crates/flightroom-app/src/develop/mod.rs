@@ -22,7 +22,6 @@ pub use engine::{export_batch, ExportItem, ExportMsg, ExportOpts};
 pub mod panels;
 
 use crate::app::Shared;
-use crate::images::Kind;
 use crate::theme::{self, *};
 use crate::widgets;
 use egui::{Align2, CornerRadius, FontId, Key, Sense, Stroke, TextureHandle, Ui};

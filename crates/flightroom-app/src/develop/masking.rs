@@ -133,6 +133,7 @@ enum Handle {
     RadMove,
     RadX,
     RadY,
+    RadTurn,
 }
 
 pub struct Masking {
@@ -1668,7 +1669,15 @@ impl Develop {
                 let (hx, hy) = (pt(1.0, 0.0), pt(0.0, 1.0));
                 dot(hx, false);
                 dot(hy, false);
-                spots = vec![(Handle::RadMove, c), (Handle::RadX, hx), (Handle::RadY, hy)];
+                // Rotate: a dot on a short stem out past the top of the ring.
+                let top = pt(0.0, -1.0);
+                let out = (top - c).normalized();
+                let turn = top + out * 26.0;
+                painter.line_segment([top, turn], shadow);
+                painter.line_segment([top, turn], line);
+                painter.circle(turn, 5.0, Color32::from_black_alpha(90), Stroke::new(1.5, Color32::WHITE));
+                painter.circle_filled(turn, 2.0, Color32::WHITE);
+                spots = vec![(Handle::RadMove, c), (Handle::RadX, hx), (Handle::RadY, hy), (Handle::RadTurn, turn)];
             }
             _ => {}
         }
@@ -1683,18 +1692,23 @@ impl Develop {
                 .map(|x| x.0)
         });
         if resp.drag_started() {
-            self.mk.drag = resp.interact_pointer_pos().and_then(|h| {
+            // Where the press was, not where the drag got past its threshold.
+            let at = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+            self.mk.drag = at.and_then(|h| {
                 spots
                     .iter()
                     .find(|(_, at)| at.distance(h) < 10.0)
                     .map(|x| x.0)
             });
-            // Anywhere else: draws it again (3.x MaskOverlay 'draw').
-            if self.mk.drag.is_none() {
+            // Anywhere else: draws it only while it hasn't been placed yet;
+            // once placed, a click or drag off its handles leaves it alone.
+            if self.mk.drag.is_none() && p["placed"] == json!(false) {
                 self.mk.draw = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).map(from_screen);
             }
         }
-        if hover.is_some() || self.mk.drag.is_some() {
+        if hover == Some(Handle::RadTurn) || self.mk.drag == Some(Handle::RadTurn) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Alias);
+        } else if hover.is_some() || self.mk.drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         if let Some((sx, sy)) = self.mk.draw {
@@ -1729,6 +1743,7 @@ impl Develop {
             return hover.is_some() || resp.hovered();
         };
         let done = resp.drag_stopped();
+        let ui_shift = ui.input(|i| i.modifiers.shift);
         if let Some(pos) = resp.interact_pointer_pos() {
             let (u, v) = from_screen(pos);
             let (du, dv) = {
@@ -1763,6 +1778,18 @@ impl Develop {
                         Handle::RadMove => {
                             x["cx"] = json!(u);
                             x["cy"] = json!(v);
+                        }
+                        Handle::RadTurn => {
+                            // The pointer's direction from the centre (in units of the
+                            // photo's height) becomes the ring's top.
+                            let (dx, dy) = ((u - g(x, "cx")) * aspect, v - g(x, "cy"));
+                            if dx.hypot(dy) > 1e-6 {
+                                let mut deg = dx.atan2(-dy).to_degrees();
+                                if ui_shift {
+                                    deg = (deg / 15.0).round() * 15.0;
+                                }
+                                x["angle"] = json!(deg);
+                            }
                         }
                         Handle::RadX | Handle::RadY => {
                             let (cx, cy, a) = (g(x, "cx"), g(x, "cy"), g(x, "angle").to_radians());
