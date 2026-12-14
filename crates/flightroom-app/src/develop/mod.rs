@@ -1651,62 +1651,60 @@ impl Develop {
         self.engine(ctx).send(Job::Denoise { id });
     }
 
-    /// AI Denoise (Detail): run it once, then choose how much of it shows.
+    /// AI Denoise (Detail; 3.x ai.jsx AiDenoise): run it once, then an On box and
+    /// the Amount blend it in.
     fn denoise_ui(&mut self, ui: &mut Ui) {
         let Some(o) = &self.open else { return };
         let (raw, denoised, amount) = (o.raw_file, o.denoised, o.s.g("aiDenoise"));
-        ui.label(egui::RichText::new("AI Denoise").size(12.0).color(MUTED));
+        let busy = self.dn_run;
+        if denoised && busy.is_none() {
+            // Title line with the On box at its right (.dev-group-title.dev-line).
+            let t = rpanel::group_title(ui, "AI Denoise");
+            let mut on = amount > 0.0;
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(t).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if widgets::check(&mut child, &mut on, "On").changed() {
+                self.change(|s| s.set("aiDenoise", if on { 50.0 } else { 0.0 }), true);
+            }
+            if on {
+                self.slider_row(ui, "aiDenoise", "Amount", 1.0, 0, true);
+            }
+            return;
+        }
+        rpanel::group_title(ui, "AI Denoise");
         if !raw {
             ui.label(widgets::faint("AI Denoise works on camera RAW files."));
             return;
         }
-        if let Some((done, total, at)) = self.dn_run {
-            let r = ui.allocate_space(egui::vec2(ui.available_width(), 8.0)).1;
-            ui.painter().rect_filled(r, CornerRadius::same(4), WELL);
-            let f = if total > 0 {
-                done as f32 / total as f32
-            } else {
-                0.0
-            };
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(r.min, egui::vec2(r.width() * f, r.height())),
-                CornerRadius::same(4),
-                ACCENT,
-            );
-            masking::ai_ring(ui, r.expand(3.0), true);
+        if let Some((done, total, _)) = busy {
+            // .ai-progress (18 px, the share filled, the percent in it) and a ghost Cancel.
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let left = if done > 0 {
-                    let per = at.elapsed().as_secs_f64() / done as f64;
-                    format!(", about {:.0} s left", per * (total - done) as f64)
-                } else {
-                    String::new()
-                };
-                ui.label(widgets::faint(format!("{:.0}%{left}", f * 100.0)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Cancel").clicked() {
-                        if let Some(e) = &self.engine {
-                            e.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
+                let bw = (ui.available_width() - 70.0).max(40.0);
+                let (r, _) = ui.allocate_exact_size(egui::vec2(bw, 18.0), Sense::hover());
+                ui.painter().rect_filled(r, CornerRadius::same(4), widgets::PANEL2);
+                let f = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                ui.painter().rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(r.width() * f, r.height())), CornerRadius::same(4), egui::Color32::from_white_alpha(56));
+                let text = if total > 1 { format!("{:.0}%", f * 100.0) } else { "Starting…".to_string() };
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::monospace(11.0), TEXT);
+                masking::ai_ring(ui, r, true);
+                if widgets::btn(ui, None, "Cancel", widgets::Kind::Ghost, true).clicked() {
+                    if let Some(e) = &self.engine {
+                        e.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                });
+                }
             });
+            ui.add_space(6.0);
             return;
         }
-        if denoised {
-            self.slider_row(ui, "aiDenoise", "Amount", 1.0, 0, true);
-            return;
-        }
-        if amount > 0.0 {
-            ui.label(widgets::faint(format!("This photo was denoised before, but the result was cleared to free up space. Run Denoise again to bring it back (your Amount stays at {amount:.0}).")));
-        } else {
-            ui.label(widgets::faint("Removes noise with AI on this computer. It takes a while (minutes without a graphics card), then a slider sets how much shows."));
-        }
-        ui.add_space(4.0);
-        let r = ui.button("Denoise");
-        masking::ai_ring(ui, r.rect.expand(2.0), false);
+        let r = widgets::btn_full(ui, Some("ai"), "Denoise…", widgets::Kind::Normal, true)
+            .on_hover_text("Removes noise with AI on this computer, keeping detail. Quick with a graphics card, slow without one; the result is kept for this photo.");
+        masking::ai_ring(ui, r.rect, false);
         if r.clicked() {
             let ctx = ui.ctx().clone();
             self.start_denoise(&ctx);
+        }
+        if amount > 0.0 {
+            ui.label(widgets::faint(format!("This photo was denoised before, but the result was cleared to free up space. Run Denoise again to bring it back (your Amount stays at {amount:.0}).")));
         }
     }
 }

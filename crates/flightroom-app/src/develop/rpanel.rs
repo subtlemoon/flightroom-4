@@ -31,7 +31,7 @@ pub(super) fn dd(salt: &str, text: impl Into<egui::WidgetText>) -> crate::widget
 }
 
 /// A group's title (.dev-group-title): 12 px semibold, bright.
-fn group_title(ui: &mut Ui, title: &str) -> Rect {
+pub(super) fn group_title(ui: &mut Ui, title: &str) -> Rect {
     ui.add_space(4.0);
     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover());
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::semibold(12.0), TEXT);
