@@ -682,15 +682,18 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 16.0;
                                 for _ in 0..cols {
                                     let Some(card) = it.next() else { break };
-                                    let r = egui::Frame::new().fill(widgets::PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(R3).inner_margin(20).show(ui, |ui| {
+                                    // A row's cards are as tall as its tallest card's content (3.x grid rows).
+                                    egui::Frame::new().fill(widgets::PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(R3).inner_margin(20).show(ui, |ui| {
                                         ui.vertical(|ui| {
                                             ui.set_width(cw - 42.0);
                                             ui.set_min_height(min_h);
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            card(ui);
+                                            let inner = ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 4.0;
+                                                card(ui);
+                                            });
+                                            tallest = tallest.max(inner.response.rect.height());
                                         });
                                     });
-                                    tallest = tallest.max(r.response.rect.height() - 40.0);
                                 }
                             });
                             if (tallest - min_h).abs() > 0.5 {

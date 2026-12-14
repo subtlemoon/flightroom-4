@@ -73,6 +73,8 @@ pub fn semibold(size: f32) -> FontId {
 
 pub fn style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
+    // A wheel notch scrolls about 100 px, as WebView2 (3.x) does; egui's own is 40.
+    ctx.options_mut(|o| o.input_options.line_scroll_speed = 100.0);
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         s.text_styles = [
             (TextStyle::Small, FontId::proportional(12.0)),

@@ -743,15 +743,16 @@ impl GearUi {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for it in row {
-                        let r = egui::Frame::new().fill(widgets::PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(egui::CornerRadius::same(R3)).inner_margin(egui::Margin::symmetric(20, 16)).show(ui, |ui| {
+                        // Measured by its content alone, so the shared height can't feed itself.
+                        egui::Frame::new().fill(widgets::PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(egui::CornerRadius::same(R3)).inner_margin(egui::Margin::symmetric(20, 16)).show(ui, |ui| {
                             ui.set_width(w - 40.0);
-                            ui.set_min_height((prev - 32.0).max(0.0));
-                            ui.vertical(|ui| {
+                            ui.set_min_height(prev);
+                            let inner = ui.vertical(|ui| {
                                 ui.set_width(w - 40.0);
                                 self.news_card(ui, it);
                             });
+                            tallest = tallest.max(inner.response.rect.height());
                         });
-                        tallest = tallest.max(r.response.rect.height());
                     }
                 });
                 if (tallest - prev).abs() > 0.5 {
@@ -931,6 +932,7 @@ impl GearUi {
         let accs = kit["accessoryIds"].as_array().map_or(0, Vec::len);
         let id = ui.make_persistent_id(("kit-card", s(kit, "id")));
         let hot = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+        let mut natural = 0.0;
         let resp = egui::Frame::new()
             .fill(if hot { widgets::PANEL2 } else { widgets::PANEL })
             .stroke(Stroke::new(1.0, if hot { LINE2 } else { LINE }))
@@ -941,6 +943,8 @@ impl GearUi {
                 ui.vertical(|ui| {
                     ui.set_width(w - 40.0);
                     ui.set_min_height(min_h - 40.0);
+                    // Measured by its content alone, so the row's shared height can't feed itself.
+                    natural = ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(s(kit, "name")).font(semibold(16.0)).color(TEXT));
@@ -963,10 +967,11 @@ impl GearUi {
                         }
                     });
                     counts(ui, &r);
+                    }).response.rect.height();
                 });
             });
         let rect = resp.response.rect;
-        (ui.interact(rect, id, Sense::click()), rect.height())
+        (ui.interact(rect, id, Sense::click()), natural + 40.0)
     }
 
     fn kit(&mut self, ui: &mut Ui, gid: &str, kid: &str) {
