@@ -118,6 +118,8 @@ pub struct Config {
     pub overlay_open: bool,
     /// Tone curve's Adjust tab (3.x flightroom-curve-mode): parametric, curve, curveR, curveG, curveB.
     pub curve_mode: String,
+    /// The crop tool's thirds grid (3.x flightroom-crop-overlay): "always" | "auto" | "never".
+    pub crop_overlay: String,
 }
 
 impl Default for Config {
@@ -154,6 +156,7 @@ impl Default for Config {
             start_profile_dev: String::new(),
             overlay_open: false,
             curve_mode: String::new(),
+            crop_overlay: "always".into(),
         }
     }
 }

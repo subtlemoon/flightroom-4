@@ -52,6 +52,10 @@ pub enum Job {
         h: u32,
         place: Place,
         view: Option<MaskView>,
+        /// J: clipping shown.
+        clip: bool,
+        /// Cropping: the whole photo, turned by the angle, instead of the crop.
+        frame: Option<flightroom_engine::render::Frame>,
     },
     /// AI masks for the photo with these settings (task: subject, landscape, people).
     Ai {
@@ -107,8 +111,6 @@ pub struct Opened {
     pub settings: Settings,
     /// Why 4.0 can't show this photo's edits right yet (a look).
     pub problem: Option<String>,
-    /// The developed frame's full size (oriented, cropped).
-    pub frame: [f64; 2],
     pub camera: String,
     /// An AI Denoise result is kept for this photo.
     pub denoised: bool,
@@ -117,6 +119,8 @@ pub struct Opened {
     /// The sensor's size and the photo's orientation (to place mask handles).
     pub sensor: [f64; 2],
     pub orientation: u32,
+    /// The camera's lens correction (for the crop's fit, as the stage draws).
+    pub lens: Option<flightroom_core::lens::Lens>,
     /// A Photoshop document's layers rebuilt for Retouch, what didn't come along,
     /// and whether Photoshop changed it since Flightroom saved it.
     pub psd: Option<(Vec<serde_json::Value>, Vec<String>, bool)>,
@@ -641,6 +645,8 @@ fn run(
             h,
             place,
             view,
+            clip,
+            frame,
         }) = draw
         {
             let Some(p) = photo.as_mut().filter(|p| p.id == id) else {
@@ -651,7 +657,10 @@ fn run(
                 last_part = None;
             }
             ren.mask_view = view;
-            match draw_view(&mut ren, p, &s, w, h, place, &mut last_part) {
+            ren.show_clip = clip;
+            let shown = draw_view_in(&mut ren, p, &s, w, h, place, &mut last_part, frame);
+            ren.show_clip = false;
+            match shown {
                 Ok((rw, rh, rgba, full)) => {
                     let _ = done.send(Done::Drawn {
                         gen,
@@ -769,21 +778,20 @@ fn open_photo(
         .source(settings.g("aiDenoise"), dirs)
         .expect("a first overview");
     ren.set_source(src);
-    let Photo { raw, info, geo, .. } = &p;
+    let Photo { raw, info, .. } = &p;
     let denoised = !raw.rendered() && p.dn_file(dirs).1.is_some();
     let problem = ren.prepare(info, &settings).err().map(|_| {
         "4.0 can't show this photo's edits yet. Edit it in 3.x for now.".to_string()
     });
-    let f = geo.frame(settings.crop.as_ref());
     let opened = Opened {
         id: id.to_string(),
         as_shot,
-        frame: [2.0 * f.hw, 2.0 * f.hh],
         camera: info.camera.clone(),
         denoised,
         raw_file: !raw.rendered(),
         sensor: [info.width as f64, info.height as f64],
         orientation: info.orientation,
+        lens: info.lens.clone(),
         settings,
         problem,
         psd,
@@ -929,8 +937,22 @@ fn draw_view(
     place: Place,
     last: &mut Option<([usize; 7], Source)>,
 ) -> Result<(u32, u32, Vec<u8>, [u32; 2]), String> {
+    draw_view_in(ren, p, s, w, h, place, last, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_view_in(
+    ren: &mut Renderer,
+    p: &Photo,
+    s: &Settings,
+    w: u32,
+    h: u32,
+    place: Place,
+    last: &mut Option<([usize; 7], Source)>,
+    frame: Option<flightroom_engine::render::Frame>,
+) -> Result<(u32, u32, Vec<u8>, [u32; 2]), String> {
     ren.prepare(&p.info, s)?;
-    let f = p.geo.frame(s.crop.as_ref());
+    let f = frame.unwrap_or_else(|| p.geo.frame(s.crop.as_ref()));
     let (k, tx, ty, full) = match place {
         Place::Fit => {
             let k = (w as f64 / (2.0 * f.hw))
@@ -1301,7 +1323,7 @@ mod tests {
                     }
                 };
                 if draw {
-                    e.send(Job::Draw { gen: 1, id, s: Box::new(s.unwrap()), w: 1200, h: 800, place: Place::Fit, view: None });
+                    e.send(Job::Draw { gen: 1, id, s: Box::new(s.unwrap()), w: 1200, h: 800, place: Place::Fit, view: None, clip: false, frame: None });
                     loop {
                         if let Done::Drawn { .. } = e.rx.recv().unwrap() {
                             break;
@@ -1322,7 +1344,7 @@ mod tests {
             for i in 0..16 {
                 let mut s = s.clone();
                 s.set("exposure", (i % 2) as f64 * 0.5);
-                e.send(Job::Draw { gen: 1, id: "x".into(), s: Box::new(s), w: 1200, h: 800, place: Place::Fit, view: None });
+                e.send(Job::Draw { gen: 1, id: "x".into(), s: Box::new(s), w: 1200, h: 800, place: Place::Fit, view: None, clip: false, frame: None });
                 loop {
                     if let Done::Drawn { .. } = e.rx.recv().unwrap() {
                         break;

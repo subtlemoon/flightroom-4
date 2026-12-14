@@ -101,6 +101,13 @@ impl Geometry {
         Frame { cx: (x0 + x1) / 2.0, cy: (y0 + y1) / 2.0, hw: (x1 - x0).abs() / 2.0, hh: (y1 - y0).abs() / 2.0, angle: c.angle }
     }
 
+    /// A frame (oriented pixels) back to a stored crop (3.x toCrop).
+    pub fn to_crop(&self, f: &Frame, aspect: Option<f64>) -> Crop {
+        let [a0, b0] = ap(&self.o2s, f.cx - f.hw, f.cy - f.hh);
+        let [a1, b1] = ap(&self.o2s, f.cx + f.hw, f.cy + f.hh);
+        Crop { left: a0.min(a1) / self.sw, right: a0.max(a1) / self.sw, top: b0.min(b1) / self.sh, bottom: b0.max(b1) / self.sh, angle: f.angle, aspect }
+    }
+
     pub fn frame_to_oriented(&self, f: &Frame) -> Mat {
         let a = (f.angle * std::f64::consts::PI) / 180.0;
         let (c, s) = (a.cos(), a.sin());
@@ -169,6 +176,44 @@ pub fn source_map(geo: &Geometry, s: &Settings) -> impl Fn(f64, f64) -> [f64; 2]
             None => pt,
         }
     }
+}
+
+/// 3.x constrainedCrop: the largest crop of the photo's shape, about the centre,
+/// that Transform and the angle leave without empty corners (None: the whole photo).
+pub fn constrained_crop(geo: &Geometry, s: &Settings) -> Option<Crop> {
+    let map = source_map(geo, s);
+    let angle = s.crop.map_or(0.0, |c| c.angle);
+    let fits = |k: f64| {
+        let m = geo.frame_to_oriented(&Frame { cx: geo.ow / 2.0, cy: geo.oh / 2.0, hw: k * geo.ow / 2.0, hh: k * geo.oh / 2.0, angle });
+        for i in 0..=8 {
+            let t = -1.0 + i as f64 / 4.0;
+            for (u, v) in [(t, -1.0), (t, 1.0), (-1.0, t), (1.0, t)] {
+                let [ox, oy] = ap(&m, u, v);
+                let [x, y] = map(ox, oy);
+                if x < -1e-4 || y < -1e-4 || x > 1.0001 || y > 1.0001 {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let (mut lo, mut hi) = (0.05, 1.0);
+    if fits(1.0) {
+        lo = 1.0;
+    } else {
+        for _ in 0..24 {
+            let m = (lo + hi) / 2.0;
+            if fits(m) {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+    }
+    if lo == 1.0 && angle == 0.0 {
+        return None;
+    }
+    Some(geo.to_crop(&Frame { cx: geo.ow / 2.0, cy: geo.oh / 2.0, hw: lo * geo.ow / 2.0, hh: lo * geo.oh / 2.0, angle }, s.crop.and_then(|c| c.aspect)))
 }
 
 /// exportSize: the scale and pixel size of a frame at a long edge (0: full size).
@@ -416,6 +461,8 @@ pub struct Renderer<'g> {
     pub mask_view: Option<MaskView>,
     /// The histogram's render: counted in Lightroom's Melissa RGB (ProPhoto colours, sRGB tones), as 3.x's.
     pub melissa: bool,
+    /// J: clipped shadows and highlights shown in colour (3.x uShowClip).
+    pub show_clip: bool,
 }
 
 /// The mask overlay (renderer.js maskUniforms' `view`).
@@ -477,6 +524,7 @@ impl<'g> Renderer<'g> {
             mask_curve_key: Vec::new(),
             mask_view: None,
             melissa: false,
+            show_clip: false,
         };
         let rows = 1 + MAX_MASKS as u32;
         r.curve_tex = r.texture(Fmt::Rgba16f, CURVE_SIZE as u32, rows, &vec![0.0; CURVE_SIZE * rows as usize * 4], Filter::Linear, Wrap::Clamp);
@@ -1067,7 +1115,7 @@ impl<'g> Renderer<'g> {
             ("uVigMid", f(s.g("vignetteMidpoint") / 100.0)),
             ("uVigRound", f(s.g("vignetteRoundness") / 100.0)),
             ("uVigFeather", f(s.g("vignetteFeather") / 100.0)),
-            ("uShowClip", f(0.0)),
+            ("uShowClip", f(if self.show_clip { 1.0 } else { 0.0 })),
             ("uMelissa", f(if self.melissa { 1.0 } else { 0.0 })),
             ("uOriSize", v([geo.ow, geo.oh])),
         ]);

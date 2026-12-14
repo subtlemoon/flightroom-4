@@ -1537,7 +1537,7 @@ mod shots {
             settle(&mut h);
             save(&mut h, "cull");
         }
-        if want("develop") || want("retouch") {
+        if want("develop") || want("retouch") || want("crop") {
             h.key_press(egui::Key::ArrowRight);
             h.key_press(egui::Key::D);
             for _ in 0..5 {
@@ -1568,6 +1568,54 @@ mod shots {
                 }
                 quick(&mut h);
                 save(&mut h, "develop-curve");
+            }
+            // Crop & straighten (R), the ratio turned (X), then the wheel zoom and the photo's menu.
+            if want("crop") {
+                h.event(egui::Event::PointerMoved(egui::pos2(800.0, 450.0)));
+                h.key_press(egui::Key::R);
+                settle(&mut h);
+                save(&mut h, "crop");
+                // The top-left handle pulled in: the photo's ratio is kept.
+                let press = |h: &mut egui_kittest::Harness<'_, App>, at: egui::Pos2, down: bool| {
+                    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE });
+                    h.step();
+                };
+                h.event(egui::Event::PointerMoved(egui::pos2(548.0, 124.0)));
+                h.step();
+                press(&mut h, egui::pos2(548.0, 124.0), true);
+                for i in 1..=8 {
+                    h.event(egui::Event::PointerMoved(egui::pos2(548.0 + i as f32 * 12.0, 124.0 + i as f32 * 12.0)));
+                    h.step();
+                }
+                press(&mut h, egui::pos2(644.0, 220.0), false);
+                settle(&mut h);
+                save(&mut h, "crop-drag");
+                h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+                h.key_press(egui::Key::X);
+                settle(&mut h);
+                save(&mut h, "crop-x");
+                h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+                h.key_press(egui::Key::Enter);
+                settle(&mut h);
+                h.event(egui::Event::PointerMoved(egui::pos2(760.0, 450.0)));
+                for _ in 0..4 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
+                settle(&mut h);
+                save(&mut h, "zoom");
+                h.key_press(egui::Key::J);
+                settle(&mut h);
+                save(&mut h, "clip");
+                h.key_press(egui::Key::J);
+                h.key_press(egui::Key::Escape);
+                quick(&mut h);
+                h.event(egui::Event::PointerButton { pos: egui::pos2(760.0, 450.0), button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
+                h.event(egui::Event::PointerButton { pos: egui::pos2(760.0, 450.0), button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE });
+                quick(&mut h);
+                save(&mut h, "menu");
+                h.key_press(egui::Key::Escape);
+                quick(&mut h);
             }
             if want("retouch") {
                 h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);

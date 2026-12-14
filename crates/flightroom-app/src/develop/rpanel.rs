@@ -72,6 +72,9 @@ impl Develop {
                     c.save();
                 }
                 reset_all |= self.panel_row(ui, sh);
+                if self.crop_mode && !self.rt.on {
+                    self.crop_panel(ui, sh);
+                }
                 if let Some(p) = &self.open.as_ref().and_then(|o| o.problem.clone()) {
                     ui.label(egui::RichText::new(p).size(12.0).color(theme::WARN));
                 }
@@ -258,6 +261,15 @@ impl Develop {
             "lens" => {
                 self.lens_top(ui);
                 self.groups(ui, sec, &[]);
+            }
+            "transform" => {
+                self.groups(ui, sec, &[]);
+                let on = self.open.as_ref().is_some_and(|o| o.s.constrain_crop);
+                let mut v = on;
+                widgets::check(ui, &mut v, "Constrain crop");
+                if v != on {
+                    self.set_constrain(v);
+                }
             }
             "effects" => self.effects_body(ui, sec),
             _ => self.groups(ui, sec, &[]),

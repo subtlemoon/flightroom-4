@@ -152,6 +152,8 @@ pub struct Crop {
     pub right: f64,
     pub bottom: f64,
     pub angle: f64,
+    /// The crop tool's aspect (3.x crop.aspect, not in the sidecar): None = the photo's own, Some(0) = free.
+    pub aspect: Option<f64>,
 }
 
 /// Set from the app's settings; empty = Adobe Color.
@@ -316,6 +318,7 @@ impl Settings {
                 right: num("CropRight").unwrap_or(1.0),
                 bottom: num("CropBottom").unwrap_or(1.0),
                 angle: num("CropAngle").unwrap_or(0.0),
+                aspect: None,
             };
             if c.right > c.left && c.bottom > c.top {
                 s.crop = Some(c);
@@ -367,7 +370,7 @@ impl Settings {
                         None
                     } else {
                         let f = |n: &str| v[n].as_f64().unwrap_or(0.0);
-                        Some(Crop { left: f("left"), top: f("top"), right: f("right"), bottom: f("bottom"), angle: f("angle") })
+                        Some(Crop { left: f("left"), top: f("top"), right: f("right"), bottom: f("bottom"), angle: f("angle"), aspect: v["aspect"].as_f64() })
                     }
                 }
                 "masks" => self.masks = v.as_array().cloned().unwrap_or_default(),

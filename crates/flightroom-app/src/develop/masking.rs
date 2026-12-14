@@ -18,7 +18,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
-const OVERLAY_STYLES: [&str; 5] = ["Color overlay", "Color and outline", "Outline only", "White on black", "Image on black"];
+pub(super) const OVERLAY_STYLES: [&str; 5] = ["Color overlay", "Color and outline", "Outline only", "White on black", "Image on black"];
 const OVERLAY_COLORS: [[u8; 3]; 7] = [[0xff, 0x3b, 0x5c], [0xff, 0x9f, 0x1a], [0xff, 0xe1, 0x4d], [0x3d, 0xdc, 0x84], [0x3d, 0xb8, 0xff], [0x8b, 0x7b, 0xff], [0xff, 0xff, 0xff]];
 
 /// A chevron toggle with a 13 px title (3.x .preset-toggle). True when clicked.
