@@ -5,7 +5,7 @@
 //! (flightroom_ai::vision) looks at the photo first when Look is on.
 
 use super::engine::{Done, Job};
-use super::masking::{ai_part, ai_ring};
+use super::masking::{ai_glow, ai_part, ai_ring};
 use super::Develop;
 use crate::app::Shared;
 use crate::theme::*;
@@ -351,28 +351,33 @@ impl Develop {
         let look = self.gr.look;
         let mut go = false;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             let hint = if look { "A mood, or empty for AI" } else { "Describe a mood..." };
-            let w = (ui.available_width() - 86.0).max(80.0);
-            let r = ui.add_enabled(busy.is_none(), egui::TextEdit::singleline(&mut self.gr.text).hint_text(hint).desired_width(w)).on_hover_text(format!(
-                "Any words: dreamy, warm, moody teal, faded film, golden hour, halation, vignette...{}",
-                if look { " Leave it empty and AI picks a mood for the photo." } else { "" }
-            ));
+            let w = (ui.available_width() - 88.0).max(80.0);
+            let r = ui
+                .add_enabled(busy.is_none(), egui::TextEdit::singleline(&mut self.gr.text).hint_text(hint).desired_width(w).font(egui::FontId::proportional(13.0)).margin(egui::Margin::symmetric(8, 6)))
+                .on_hover_text(format!(
+                    "Any words: dreamy, warm, moody teal, faded film, golden hour, halation, vignette...{}",
+                    if look { " Leave it empty and AI picks a mood for the photo." } else { "" }
+                ));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }
             let can = busy.is_none() && (!self.gr.text.trim().is_empty() || look);
-            let b = ui.add_enabled(can, egui::Button::new(egui::RichText::new("Grade").color(TEXT)).min_size(egui::vec2(76.0, 30.0)));
+            let slot = ui.painter().add(egui::Shape::Noop);
+            let b = ui.add_enabled_ui(can, |ui| widgets::btn(ui, Some("ai"), "Grade", widgets::Kind::Normal, true)).inner;
+            ai_glow(ui, slot, b.rect, busy.is_some());
             ai_ring(ui, b.rect.expand(1.0), busy.is_some());
             if b.on_hover_text("AI on this computer looks at the photo and grades it to the mood: the result is normal sliders, effects and a mask you can change").clicked() {
                 go = true;
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             for m in mood::MOOD_CHIPS {
                 let on = words(&self.gr.text).contains(&m.to_lowercase());
-                let b = egui::Button::new(egui::RichText::new(m).size(12.0).color(if on { TEXT } else { MUTED })).fill(if on { RAISED } else { WELL }).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(12)).min_size(egui::vec2(0.0, 24.0));
+                let b = egui::Button::new(egui::RichText::new(m).size(12.0).color(if on { TEXT } else { TEXT2 })).fill(if on { SEL } else { egui::Color32::TRANSPARENT }).stroke(Stroke::new(1.0, LINE2)).corner_radius(CornerRadius::same(12)).min_size(egui::vec2(0.0, 24.0));
                 let tip = if on { "Take it out of the mood" } else { "Add to the mood (pick several, then Grade)" };
                 if ui.add_enabled(busy.is_none(), b).on_hover_text(tip).clicked() {
                     self.gr.text = toggle_word(&self.gr.text, m);
@@ -398,7 +403,7 @@ impl Develop {
             ui.horizontal(|ui| {
                 let mut st = STRENGTHS.iter().position(|s| s.0 == self.gr.strength).unwrap_or(1);
                 let opts: Vec<(usize, &str)> = STRENGTHS.iter().enumerate().map(|(i, s)| (i, s.1)).collect();
-                if widgets::segmented(ui, &mut st, &opts) {
+                if widgets::seg_small(ui, &mut st, &opts) {
                     self.gr.strength = STRENGTHS[st].0;
                     self.gr.opts_changed = true;
                 }

@@ -482,8 +482,6 @@ impl Develop {
                     let img =
                         egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                     if place == Place::Fit {
-                        self.histogram(&rgba);
-                        self.scope.set_pixels(&rgba, w as usize, h as usize);
                         self.set_preview(&ctx, &rgba, w as usize, h as usize);
                     }
                     let before = self.sent.as_ref().is_some_and(|s| s.3);
@@ -546,6 +544,12 @@ impl Develop {
                         sh.say(format!("AI Denoise didn't work: {err}"));
                     }
                 }
+                Done::Hist { id, w, h, rgba } => {
+                    if self.open.as_ref().is_some_and(|o| o.id == id) {
+                        self.histogram(&rgba);
+                        self.scope.set_pixels(&rgba, w as usize, h as usize);
+                    }
+                }
                 Done::Failed { id, err } => {
                     if self.loading.as_deref() == Some(id.as_str()) {
                         self.loading = None;
@@ -583,7 +587,7 @@ impl Develop {
 
     fn histogram(&mut self, rgba: &[u8]) {
         let mut h = [[0u32; 256]; 3];
-        for p in rgba.chunks_exact(4).step_by(2) {
+        for p in rgba.chunks_exact(4) {
             h[0][p[0] as usize] += 1;
             h[1][p[1] as usize] += 1;
             h[2][p[2] as usize] += 1;
@@ -1122,7 +1126,7 @@ impl Develop {
             self.sent = Some(key);
             self.gen += 1;
             let s = if self.before {
-                let mut b = Settings::defaults(o.as_shot, "adobe");
+                let mut b = Settings::defaults(o.as_shot, &Settings::start_profile());
                 b.crop = o.s.crop;
                 b
             } else if let Some(h) = &self.cp.hover {
@@ -1719,7 +1723,7 @@ fn section_edited(s: &Settings, id: &str, as_shot: TempTint) -> bool {
         .any(|k| (s.g(k) - d.g(k)).abs() > 1e-9);
     numbers
         || match id {
-            "basic" => s.profile != "adobe" || s.bw || s.tone_map != "none" || s.wb != "As Shot" || !s.look.is_empty(),
+            "basic" => s.profile != Settings::start_profile() || s.bw || s.tone_map != "none" || s.wb != "As Shot" || !s.look.is_empty(),
             "curve" => s.curves.iter().any(|c| *c != LINEAR_CURVE.to_vec()),
             "lens" => s.remove_ca || s.lens_profile,
             _ => false,
@@ -1727,13 +1731,13 @@ fn section_edited(s: &Settings, id: &str, as_shot: TempTint) -> bool {
 }
 
 fn reset_section(s: &mut Settings, id: &str, as_shot: TempTint) {
-    let d = Settings::defaults(as_shot, "adobe");
+    let d = Settings::defaults(as_shot, &Settings::start_profile());
     for k in section_keys(id) {
         s.set(&k, d.g(&k));
     }
     match id {
         "basic" => {
-            s.profile = "adobe".into();
+            s.profile = Settings::start_profile();
             s.bw = false;
             s.tone_map = "none".into();
             s.wb = "As Shot".into();

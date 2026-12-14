@@ -148,6 +148,11 @@ impl Develop {
         if reset_all {
             self.reset_all();
         }
+        let sp = Settings::start_profile();
+        if sp != sh.cfg.start_profile_dev {
+            sh.cfg.start_profile_dev = sp;
+            sh.cfg.save();
+        }
         if open != sh.cfg.dev_open || solo != sh.cfg.dev_solo {
             sh.cfg.dev_open = open;
             sh.cfg.dev_solo = solo;
@@ -161,7 +166,7 @@ impl Develop {
         let as_shot = o.as_shot;
         self.change(
             |s| {
-                let mut d = Settings::defaults(as_shot, "adobe");
+                let mut d = Settings::defaults(as_shot, &Settings::start_profile());
                 d.masks = std::mem::take(&mut s.masks);
                 d.layers = std::mem::take(&mut s.layers);
                 *s = d;
@@ -297,6 +302,7 @@ impl Develop {
                 for (k, l) in PROFILES {
                     if crate::widgets::Item::new(l).checked(profile == k).show(ui) {
                         profile = k.to_string();
+                        Settings::set_start_profile(k);
                     }
                 }
             });

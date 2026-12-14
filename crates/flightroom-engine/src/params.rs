@@ -154,6 +154,9 @@ pub struct Crop {
     pub angle: f64,
 }
 
+/// Set from the app's settings; empty = Adobe Color.
+static START_PROFILE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// Every slider, and vignetteStyle, glowStyle, aiDenoise.
@@ -223,9 +226,23 @@ impl Settings {
         }
     }
 
+    /// The profile a photo starts with (3.x rememberProfile): the one last picked.
+    pub fn start_profile() -> String {
+        START_PROFILE.read().ok().map(|p| p.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| "adobe".into())
+    }
+
+    /// Remembers `p` as the profile new photos start with.
+    pub fn set_start_profile(p: &str) {
+        if ["adobe", "standard", "camera", "agx"].contains(&p) {
+            if let Ok(mut g) = START_PROFILE.write() {
+                *g = p.to_string();
+            }
+        }
+    }
+
     /// Settings from a sidecar (params.js fromXmp).
     pub fn from_xmp(crs: &HashMap<String, String>, curves: &HashMap<String, Vec<String>>, as_shot: TempTint, own: &HashMap<String, String>, look: Option<&str>) -> Settings {
-        let mut s = Settings::defaults(as_shot, "adobe");
+        let mut s = Settings::defaults(as_shot, &Settings::start_profile());
         let parse = |v: Option<&String>| -> Option<f64> { v.filter(|t| !t.is_empty()).and_then(|t| js_number(t)).filter(|x| x.is_finite()) };
         let num = |k: &str| parse(crs.get(k));
         let tm_keys = ["sigmoid", "agx", "filmic"];

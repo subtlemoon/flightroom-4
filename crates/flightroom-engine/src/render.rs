@@ -392,6 +392,8 @@ pub struct Renderer<'g> {
     mask_curve_key: Vec<Option<[Vec<[f64; 2]>; 4]>>,
     /// How the selected mask is shown on screen (none: not shown).
     pub mask_view: Option<MaskView>,
+    /// The histogram's render: counted in Lightroom's Melissa RGB (ProPhoto colours, sRGB tones), as 3.x's.
+    pub melissa: bool,
 }
 
 /// The mask overlay (renderer.js maskUniforms' `view`).
@@ -452,6 +454,7 @@ impl<'g> Renderer<'g> {
             mask_tex: Vec::new(),
             mask_curve_key: Vec::new(),
             mask_view: None,
+            melissa: false,
         };
         let rows = 1 + MAX_MASKS as u32;
         r.curve_tex = r.texture(Fmt::Rgba16f, CURVE_SIZE as u32, rows, &vec![0.0; CURVE_SIZE * rows as usize * 4], Filter::Linear, Wrap::Clamp);
@@ -1043,7 +1046,7 @@ impl<'g> Renderer<'g> {
             ("uVigRound", f(s.g("vignetteRoundness") / 100.0)),
             ("uVigFeather", f(s.g("vignetteFeather") / 100.0)),
             ("uShowClip", f(0.0)),
-            ("uMelissa", f(0.0)),
+            ("uMelissa", f(if self.melissa { 1.0 } else { 0.0 })),
             ("uOriSize", v([geo.ow, geo.oh])),
         ]);
         // maskUniforms, in its order.

@@ -124,6 +124,8 @@ pub enum Done {
     Document(Result<std::path::PathBuf, String>),
     Opened(Box<Opened>),
     /// RGBA, top row first; `full`: the whole picture's size at this scale.
+    /// The histogram's small render in Melissa RGB (the histogram and Vectorscope count it).
+    Hist { id: String, w: u32, h: u32, rgba: Vec<u8> },
     Drawn {
         gen: u64,
         id: String,
@@ -629,13 +631,26 @@ fn run(
                 Ok((rw, rh, rgba, full)) => {
                     let _ = done.send(Done::Drawn {
                         gen,
-                        id,
+                        id: id.clone(),
                         w: rw,
                         h: rh,
                         rgba,
                         place,
                         full,
                     });
+                    // 3.x draws the histogram from its own small render, in Melissa RGB, so the
+                    // Vectorscope sees colours outside sRGB (not piled on sRGB's edge).
+                    if place == Place::Fit && rw > 0 && rh > 0 {
+                        let k = (256.0 / rw.max(rh) as f64).min(1.0);
+                        let (hw, hh) = (((rw as f64 * k).round() as u32).max(1), ((rh as f64 * k).round() as u32).max(1));
+                        ren.melissa = true;
+                        ren.mask_view = None;
+                        let mut part = None;
+                        if let Ok((w2, h2, px, _)) = draw_view(&mut ren, p, &s, hw, hh, Place::Fit, &mut part) {
+                            let _ = done.send(Done::Hist { id: id.clone(), w: w2, h: h2, rgba: px });
+                        }
+                        ren.melissa = false;
+                    }
                 }
                 Err(err) => {
                     let _ = done.send(Done::Failed { id, err });

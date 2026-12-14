@@ -137,7 +137,18 @@ impl App {
                 }
             })
             .expect("writes thread");
-        let cfg = Config::load();
+        let mut cfg = Config::load();
+        // The profile new photos start with: 3.x's last pick the first time (Adobe Standard for Jaewon).
+        if cfg.start_profile_dev.is_empty() {
+            cfg.start_profile_dev = flightroom_core::webstore::flightroom3_dir()
+                .and_then(|d| flightroom_core::webstore::read(&d, |k| k == "flightroom-last-profile").ok())
+                .and_then(|m| m.get("flightroom-last-profile").cloned())
+                .map(|v| v.trim_matches('"').to_string())
+                .filter(|v| ["adobe", "standard", "camera", "agx"].contains(&v.as_str()))
+                .unwrap_or_else(|| "standard".into());
+            cfg.save();
+        }
+        flightroom_engine::params::Settings::set_start_profile(&cfg.start_profile_dev);
         // The page it opens on (3.x Settings > Start page).
         let mut start_gear = None;
         let tab = match cfg.start_page.as_str() {

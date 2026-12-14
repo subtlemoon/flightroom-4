@@ -113,6 +113,8 @@ pub struct Config {
     pub scope_zoom: u32,
     /// Develop's left panel: Presets and Overlay open.
     pub presets_open: bool,
+    /// The profile new photos start with (3.x flightroom-last-profile): the one last picked; "" = not set yet.
+    pub start_profile_dev: String,
     pub overlay_open: bool,
 }
 
@@ -147,6 +149,7 @@ impl Default for Config {
             scope_space: "srgb".into(),
             scope_zoom: 1,
             presets_open: true,
+            start_profile_dev: String::new(),
             overlay_open: false,
         }
     }

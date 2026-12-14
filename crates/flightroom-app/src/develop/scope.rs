@@ -57,28 +57,8 @@ fn encode(t: Trc, v: f32) -> f32 {
     }
 }
 
-fn inv3(m: [f32; 9]) -> [f32; 9] {
-    let [a, b, c, d, e, f, g, h, i] = m.map(|x| x as f64);
-    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-    let r = [
-        e * i - f * h, c * h - b * i, b * f - c * e,
-        f * g - d * i, a * i - c * g, c * d - a * f,
-        d * h - e * g, b * g - a * h, a * e - b * d,
-    ];
-    r.map(|x| (x / det) as f32)
-}
-
-fn mul3(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
-    let mut o = [0.0; 9];
-    for r in 0..3 {
-        for c in 0..3 {
-            o[r * 3 + c] = (0..3).map(|k| a[r * 3 + k] * b[k * 3 + c]).sum();
-        }
-    }
-    o
-}
-
-/// Places pixels for one space. 4.0's preview is sRGB, so it goes linear sRGB -> ProPhoto -> the space.
+/// Places pixels for one space. The pixels are the histogram's render in Melissa RGB
+/// (ProPhoto colours, sRGB tones), as 3.x's, so colours outside sRGB keep their place.
 struct Placer {
     m: [f32; 9],
     trc: Trc,
@@ -88,12 +68,11 @@ struct Placer {
 impl Placer {
     fn new(space: &str) -> Placer {
         let sp = SPACES.iter().find(|s| s.0 == space).unwrap_or(&SPACES[0]);
-        let from_srgb = inv3(SPACES[0].2);
         let mut lin = [0.0; 256];
         for (i, l) in lin.iter_mut().enumerate() {
             *l = decode_s(i as f32 / 255.0);
         }
-        Placer { m: mul3(sp.2, from_srgb), trc: sp.3, lin }
+        Placer { m: sp.2, trc: sp.3, lin }
     }
 
     fn place(&self, r8: u8, g8: u8, b8: u8) -> [f32; 2] {
@@ -189,6 +168,7 @@ impl Scope {
 
     fn image(&self, space: &str, zoom: f32) -> egui::ColorImage {
         let pl = Placer::new(space);
+        let to_s = Placer::new("srgb");
         let mut count = vec![0f32; N * N];
         let mut col = vec![0f32; N * N * 3];
         let n = N as f32;
@@ -201,7 +181,14 @@ impl Scope {
                 continue;
             }
             let (tx, ty) = (fx - x0, fy - y0);
-            let s = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
+            // The dot's colour: the pixel in sRGB (clipped), as 3.x draws it.
+            let (r, g, b) = (to_s.lin[p[0] as usize], to_s.lin[p[1] as usize], to_s.lin[p[2] as usize]);
+            let m = &to_s.m;
+            let s = [
+                encode(Trc::Srgb, m[0] * r + m[1] * g + m[2] * b),
+                encode(Trc::Srgb, m[3] * r + m[4] * g + m[5] * b),
+                encode(Trc::Srgb, m[6] * r + m[7] * g + m[8] * b),
+            ];
             for q in 0..4 {
                 let cx = x0 as usize + (q & 1);
                 let cy = y0 as usize + (q >> 1);
@@ -456,7 +443,7 @@ mod tests {
 
     #[test]
     fn pure_red_sits_on_its_tick() {
-        let pl = Placer::new("srgb");
+        let pl = Placer::new("prophoto");
         let [x, y] = pl.place(255, 0, 0);
         let t = targets()[0];
         assert!((x.hypot(y) - t.3).abs() < 0.02, "{} vs {}", x.hypot(y), t.3);

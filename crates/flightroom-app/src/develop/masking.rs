@@ -368,36 +368,68 @@ fn hue_color(h: f32, a: u8) -> Color32 {
 
 /// The rainbow outline every AI control has (3.x .ai-glow). It only moves while
 /// the AI works or the pointer is on it, so an idle window never redraws for it.
+/// 3.x's .ai-glow edge: a conic gradient (blue, violet, red, orange, yellow)
+/// that turns once every 6 s (1.4 s while busy), round the control's rounded edge.
 pub fn ai_ring(ui: &Ui, r: Rect, busy: bool) {
-    let moving = busy || ui.rect_contains_pointer(r);
-    let t = if moving { ui.input(|i| i.time) as f32 * if busy { 0.6 } else { 0.15 } } else { 0.0 };
+    const STOPS: [[u8; 3]; 6] = [[0x08, 0x94, 0xff], [0xc9, 0x59, 0xdd], [0xff, 0x2e, 0x54], [0xff, 0x90, 0x04], [0xff, 0xd8, 0x4d], [0x08, 0x94, 0xff]];
+    let period = if busy { 1.4 } else { 6.0 };
+    let turn = (ui.input(|i| i.time) / period).fract() as f32 * std::f32::consts::TAU;
+    let conic = |p: Pos2| {
+        // CSS conic: 0 at the top, clockwise.
+        let d = p - r.center();
+        let a = (d.x.atan2(-d.y) - turn).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 5.0;
+        let i = (a.floor() as usize).min(4);
+        let t = a - i as f32;
+        let (x, y) = (STOPS[i], STOPS[i + 1]);
+        let m = |k: usize| (x[k] as f32 + (y[k] as f32 - x[k] as f32) * t) as u8;
+        egui::Color32::from_rgb(m(0), m(1), m(2))
+    };
+    let rad = 6.0f32.min(r.height() / 2.0);
+    let mut pts = Vec::new();
+    for (c, a0) in [
+        (egui::pos2(r.right() - rad, r.top() + rad), -90.0f32),
+        (egui::pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (egui::pos2(r.left() + rad, r.bottom() - rad), 90.0),
+        (egui::pos2(r.left() + rad, r.top() + rad), 180.0),
+    ] {
+        for k in 0..=8 {
+            let a = (a0 + 90.0 * k as f32 / 8.0).to_radians();
+            pts.push(c + egui::vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    // Long edges in more steps, so the colours run smoothly along them.
+    let mut path = Vec::new();
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        let n = ((b - a).length() / 4.0).ceil().max(1.0) as usize;
+        for k in 0..n {
+            path.push(a + (b - a) * (k as f32 / n as f32));
+        }
+    }
     let p = ui.painter();
-    let n = 64;
-    let pts: Vec<Pos2> = (0..=n)
-        .map(|i| {
-            let f = i as f32 / n as f32;
-            let per = 2.0 * (r.width() + r.height());
-            let d = f * per;
-            if d < r.width() {
-                Pos2::new(r.left() + d, r.top())
-            } else if d < r.width() + r.height() {
-                Pos2::new(r.right(), r.top() + d - r.width())
-            } else if d < 2.0 * r.width() + r.height() {
-                Pos2::new(r.right() - (d - r.width() - r.height()), r.bottom())
-            } else {
-                Pos2::new(r.left(), r.bottom() - (d - 2.0 * r.width() - r.height()))
-            }
-        })
-        .collect();
-    for i in 0..n {
-        p.line_segment(
-            [pts[i], pts[i + 1]],
-            Stroke::new(1.5, hue_color(i as f32 / n as f32 + t, 220)),
-        );
+    for i in 0..path.len() {
+        let (a, b) = (path[i], path[(i + 1) % path.len()]);
+        p.line_segment([a, b], Stroke::new(1.5, conic(a + (b - a) * 0.5)));
     }
-    if moving {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
-    }
+    // Smooth enough at 10 frames a second for a 6 s turn; faster while busy.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(if busy { 33 } else { 100 }));
+}
+
+/// The soft glow under an AI control (3.x .ai-glow box-shadow: blue on the left, pink on the right).
+/// Reserve its place with `ui.painter().add(egui::Shape::Noop)` before drawing the control.
+pub fn ai_glow(ui: &Ui, slot: egui::layers::ShapeIdx, r: Rect, busy: bool) {
+    let a = if busy { 1.3 } else { 1.0 };
+    let sh = |dx: i8, c: [u8; 3], al: f32| {
+        egui::epaint::Shadow { offset: [dx, 0], blur: if busy { 16 } else { 12 }, spread: 0, color: egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (al * a * 255.0) as u8) }
+            .as_shape(r.shrink(4.0), egui::CornerRadius::same(6))
+    };
+    // A box-shadow shows only outside the box: the panel's colour goes back under the control.
+    let shapes = vec![
+        egui::Shape::from(sh(-3, [8, 148, 255], 0.45)),
+        egui::Shape::from(sh(3, [255, 70, 110], 0.38)),
+        egui::Shape::rect_filled(r, egui::CornerRadius::same(6), crate::theme::BG2),
+    ];
+    ui.painter().set(slot, egui::Shape::Vec(shapes));
 }
 
 impl Develop {
