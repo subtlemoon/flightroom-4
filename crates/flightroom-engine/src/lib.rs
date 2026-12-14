@@ -1,4 +1,5 @@
 pub mod acr3;
+pub mod auto;
 pub mod color;
 pub mod compose;
 pub mod export;

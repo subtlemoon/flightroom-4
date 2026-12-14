@@ -317,19 +317,49 @@ impl Develop {
         if has_look {
             self.slider_row(ui, "lookAmount", "Amount", 1.0, 0, true);
         }
+        let mut auto_wb = false;
+        let mut pick = false;
+        let picking = self.picking;
         dev_line(ui, "WB", |ui| {
             dd("dev-wb", wb.clone()).show_ui(ui, |ui| {
-                for (k, _, _) in WB_PRESETS.iter().filter(|(k, _, _)| *k != "Auto") {
+                for (k, _, _) in WB_PRESETS.iter() {
                     if crate::widgets::Item::new(k).checked(wb == *k).show(ui) {
-                        wb = k.to_string();
+                        if *k == "Auto" {
+                            auto_wb = true;
+                        } else {
+                            wb = k.to_string();
+                        }
                     }
                 }
             });
+            pick = widgets::icon_btn(ui, "picker", "White balance selector (W): click something white or grey", picking, 26.0, 15.0).clicked();
         });
+        if pick {
+            self.picking = !self.picking;
+        }
+        if auto_wb {
+            self.auto(super::engine::Auto::Wb);
+        }
         self.sliders(ui, &[panels::Sl { key: "temp", label: "Temp", step: 50.0, decimals: 0 }, panels::Sl { key: "tint", label: "Tint", step: 1.0, decimals: 0 }]);
         let sec = &SECTIONS[0];
         ui.add_space(8.0);
-        group_title(ui, "Tone");
+        // The Tone title with 3.x's Auto beside it.
+        {
+            ui.add_space(4.0);
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::hover());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Tone", theme::semibold(12.0), TEXT);
+            // .btn.btn-sm.btn-ghost in a group title: muted, lit on hover.
+            let g = ui.painter().layout_no_wrap("Auto".into(), FontId::proportional(13.0), MUTED);
+            let br = Rect::from_min_max(egui::pos2(r.right() - g.size().x - 20.0, r.top()), r.right_bottom());
+            let resp = ui.interact(br, ui.id().with("tone-auto"), Sense::click()).on_hover_text("Set the tone sliders for this photo");
+            if resp.hovered() {
+                ui.painter().rect_filled(br, CornerRadius::same(R), crate::widgets::PANEL2);
+            }
+            ui.painter().text(br.center(), Align2::CENTER_CENTER, "Auto", FontId::proportional(13.0), if resp.hovered() { TEXT } else { MUTED });
+            if resp.clicked() {
+                self.auto(super::engine::Auto::Tone);
+            }
+        }
         if let Some(g) = sec.groups.iter().find(|g| g.title == "Tone") {
             self.sliders(ui, g.sliders);
         }
