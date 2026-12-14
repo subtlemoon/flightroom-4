@@ -88,6 +88,16 @@ pub struct App {
     updates: crate::updater::Updater,
     /// Left Develop at (its photo is let go of after RELEASE_AFTER away).
     away: Option<std::time::Instant>,
+    /// Library and Culling open the same folder: the folder each had last frame,
+    /// and one picked in the Library that Culling opens when it's next shown.
+    link: FolderLink,
+}
+
+#[derive(Default)]
+struct FolderLink {
+    library: Option<String>,
+    cull: Option<String>,
+    for_cull: Option<String>,
 }
 
 /// How long Develop keeps its photo while you're on another page.
@@ -197,6 +207,50 @@ impl App {
                 u
             },
             away: None,
+            link: FolderLink::default(),
+        }
+        .linked()
+    }
+
+    /// Starts the folder link from how things are now (nothing opens at start).
+    fn linked(mut self) -> Self {
+        self.link.library = self.library_folder();
+        self.link.cull = self.cull.folder.clone();
+        self
+    }
+
+    fn library_folder(&self) -> Option<String> {
+        match &self.sh.cfg.library.source {
+            flightroom_core::catalog::Source::Folder(p) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
+    /// A folder opened in Culling shows in the Library, and one picked in the
+    /// Library opens in Culling (when Culling is next shown, so the Library
+    /// doesn't wait on it).
+    fn sync_folders(&mut self) {
+        use crate::library_view::same_folder;
+        let lib = self.library_folder();
+        if lib != self.link.library {
+            self.link.library = lib.clone();
+            self.link.for_cull = lib.filter(|p| !self.cull.folder.as_deref().is_some_and(|c| same_folder(c, p)));
+        }
+        let cull = self.cull.folder.clone();
+        if cull != self.link.cull {
+            self.link.cull = cull.clone();
+            if let Some(f) = cull {
+                self.link.for_cull = None;
+                if !self.link.library.as_deref().is_some_and(|l| same_folder(l, &f)) {
+                    self.library.show_folder(&mut self.sh, &f);
+                }
+            }
+        }
+        if self.tab == Tab::Cull {
+            if let Some(f) = self.link.for_cull.take() {
+                self.cull.open(&mut self.sh, &f, None);
+                self.link.cull = self.cull.folder.clone();
+            }
         }
     }
 
@@ -427,6 +481,10 @@ impl App {
             }
         }
         self.tab = t;
+        // A folder picked in the Library opens before Culling draws its home page.
+        if t == Tab::Cull {
+            self.sync_folders();
+        }
         let name = match t {
             Tab::Cull => "cull",
             Tab::Develop => "develop",
@@ -1141,14 +1199,23 @@ impl eframe::App for App {
         }
         match self.sh.pending.take() {
             Some(Action::Cull { folder, id }) => {
+                self.link.for_cull = None;
                 self.switch(Tab::Cull);
                 self.cull.open(&mut self.sh, &folder, Some(&id));
+                // One photo opened from the Library: the Library stays as it was.
+                if !id.is_empty() {
+                    self.link.cull = self.cull.folder.clone();
+                }
             }
             Some(Action::Develop { list, at }) => {
                 self.develop.show(&mut self.sh, &ctx, list, at);
                 self.switch(Tab::Develop);
             }
             None => {}
+        }
+        self.sync_folders();
+        if self.tab != Tab::Library {
+            self.library.poll(&ctx, &mut self.sh);
         }
         for (id, n) in std::mem::take(&mut self.sh.rated) {
             self.library.rated(&id, n);
@@ -1240,6 +1307,69 @@ mod shots {
             .unwrap()
             .save(format!("{out}/{name}.png"))
             .unwrap();
+    }
+
+    /// Library and Culling open the same folder: FR4_HOME FR4_SHOOT (a folder with
+    /// subfolders a and b of photos, and a folder c of photos beside it) FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn folder_link_shots() {
+        use crate::library_view::same_folder;
+        use flightroom_core::catalog::Source;
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let sub = |s: &str| std::path::Path::new(&shoot).join(s).to_string_lossy().to_string();
+        let c = std::path::Path::new(&shoot).parent().unwrap().join("c").to_string_lossy().to_string();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        let lib_folder = |h: &egui_kittest::Harness<'_, App>| match &h.state().sh.cfg.library.source {
+            Source::Folder(p) => p.clone(),
+            _ => String::new(),
+        };
+        // Added in the Library: shown there, and Culling opens it when it's shown.
+        {
+            let app = h.state_mut();
+            app.switch(Tab::Library);
+            app.library.add_folder(&mut app.sh, shoot.clone());
+        }
+        settle(&mut h);
+        assert!(same_folder(&lib_folder(&h), &shoot), "library shows the added folder");
+        // Picked in the Library (a subfolder) -> Culling.
+        {
+            let app = h.state_mut();
+            app.library.show_folder(&mut app.sh, &sub("a"));
+        }
+        settle(&mut h);
+        save(&mut h, "link-library-a");
+        assert!(h.state().cull.folder.is_none(), "Culling waits until it's shown");
+        h.state_mut().switch(Tab::Cull);
+        settle(&mut h);
+        assert!(same_folder(h.state().cull.folder.as_deref().unwrap(), &sub("a")), "Culling opened a");
+        save(&mut h, "link-cull-a");
+        // Opened in Culling -> the Library.
+        {
+            let app = h.state_mut();
+            app.cull.open(&mut app.sh, &sub("b"), None);
+        }
+        settle(&mut h);
+        assert!(same_folder(&lib_folder(&h), &sub("b")), "library follows to b");
+        h.state_mut().switch(Tab::Library);
+        settle(&mut h);
+        save(&mut h, "link-library-b");
+        h.state_mut().switch(Tab::Cull);
+        settle(&mut h);
+        assert!(same_folder(h.state().cull.folder.as_deref().unwrap(), &sub("b")), "Culling stays on b");
+        // A folder the Library doesn't have yet is added.
+        {
+            let app = h.state_mut();
+            app.cull.open(&mut app.sh, &c, None);
+        }
+        for _ in 0..5 {
+            settle(&mut h);
+        }
+        assert!(same_folder(&lib_folder(&h), &c), "library added c");
+        h.state_mut().switch(Tab::Library);
+        settle(&mut h);
+        assert!(same_folder(h.state().cull.folder.as_deref().unwrap(), &c), "Culling stays on c");
+        save(&mut h, "link-library-c");
     }
 
     /// Culling's auto-rate: FR4_HOME FR4_AI FR4_SHOOT (a folder of photos) FR4_SHOTS.
