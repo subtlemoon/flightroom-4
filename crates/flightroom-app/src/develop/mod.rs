@@ -13,6 +13,7 @@ mod retouch;
 mod rtmenu;
 mod rpanel;
 mod scope;
+mod tonecurve;
 pub use masking::ai_ring;
 pub use engine::{export_batch, ExportItem, ExportMsg, ExportOpts};
 pub mod panels;
@@ -128,7 +129,11 @@ pub struct Develop {
     /// The point of the frame at the stage's centre while zoomed (fractions of the frame).
     zoom: Option<(f64, f64)>,
     before: bool,
-    curve_ch: usize,
+    /// Tone curve's Adjust tab (3.x flightroom-curve-mode); Color grading's view; wheels hidden while their eye is held.
+    pub(crate) curve_mode: String,
+    curve_mode_changed: bool,
+    grade_view: String,
+    grade_hidden: std::collections::HashSet<String>,
     curve_drag: Option<usize>,
     undo: Vec<Settings>,
     redo: Vec<Settings>,
@@ -141,6 +146,8 @@ pub struct Develop {
     docs: psdsave::Docs,
     export: Option<crate::export_dialog::ExportDialog>,
     hist: Box<[[u32; 256]; 3]>,
+    /// The histogram without the tone curve (3.x bins.pre), behind the curve.
+    hist_pre: Box<[[u32; 256]; 3]>,
     scope: scope::Scope,
     preview: Option<(TextureHandle, [u32; 2])>,
     /// The Stars… filter (3.x cull filter values: all, rated, unrated, stars:N+, stars:N).
@@ -174,7 +181,10 @@ impl Develop {
             dirty: false,
             zoom: None,
             before: false,
-            curve_ch: 0,
+            curve_mode: String::new(),
+            curve_mode_changed: false,
+            grade_view: "3way".into(),
+            grade_hidden: Default::default(),
             curve_drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -185,6 +195,7 @@ impl Develop {
             docs: Default::default(),
             export: None,
             hist: Box::new([[0; 256]; 3]),
+            hist_pre: Box::new([[0; 256]; 3]),
             scope: Default::default(),
             preview: None,
             filter: "all".into(),
@@ -544,8 +555,15 @@ impl Develop {
                         sh.say(format!("AI Denoise didn't work: {err}"));
                     }
                 }
-                Done::Hist { id, w, h, rgba } => {
+                Done::Hist { id, w, h, rgba, pre } => {
                     if self.open.as_ref().is_some_and(|o| o.id == id) {
+                        let mut bins = [[0u32; 256]; 3];
+                        for p in pre.chunks_exact(4) {
+                            for c in 0..3 {
+                                bins[c][p[c] as usize] += 1;
+                            }
+                        }
+                        *self.hist_pre = bins;
                         self.histogram(&rgba);
                         self.scope.set_pixels(&rgba, w as usize, h as usize);
                     }
@@ -1134,6 +1152,14 @@ impl Develop {
             } else {
                 o.s.clone()
             };
+            // Wheels hidden with their eye: for the view only.
+            let mut s = s;
+            if !self.before {
+                for k in &self.grade_hidden {
+                    s.set(&format!("{k}Sat"), 0.0);
+                    s.set(&format!("{k}Lum"), 0.0);
+                }
+            }
             let (gen, id) = (self.gen, o.id.clone());
             if let Some(e) = &self.engine {
                 e.send(Job::Draw {
@@ -1309,122 +1335,6 @@ impl Develop {
                 },
                 true,
             );
-        }
-    }
-
-    /// The point curve: click to add a point, drag it, drag it off the graph (or double-click) to take it away.
-    fn curve_editor(&mut self, ui: &mut Ui) {
-        widgets::segmented(
-            ui,
-            &mut self.curve_ch,
-            &[(0, "RGB"), (1, "Red"), (2, "Green"), (3, "Blue")],
-        );
-        ui.add_space(8.0);
-        let Some(o) = &self.open else { return };
-        let pts = o.s.curves[self.curve_ch].clone();
-        let side = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click_and_drag());
-        let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(R), WELL);
-        for i in 1..4 {
-            let t = i as f32 / 4.0;
-            p.vline(
-                rect.left() + t * rect.width(),
-                rect.y_range(),
-                Stroke::new(1.0, LINE),
-            );
-            p.hline(
-                rect.x_range(),
-                rect.top() + t * rect.height(),
-                Stroke::new(1.0, LINE),
-            );
-        }
-        let to = |x: f64, y: f64| {
-            egui::pos2(
-                rect.left() + (x / 255.0) as f32 * rect.width(),
-                rect.bottom() - (y / 255.0) as f32 * rect.height(),
-            )
-        };
-        let from = |q: egui::Pos2| {
-            (
-                ((q.x - rect.left()) / rect.width() * 255.0).clamp(0.0, 255.0) as f64,
-                ((rect.bottom() - q.y) / rect.height() * 255.0).clamp(0.0, 255.0) as f64,
-            )
-        };
-        let color = [TEXT, egui::Color32::from_rgb(0xe5, 0x60, 0x6e), OK, INFO][self.curve_ch];
-        let spline = flightroom_engine::luts::point_curve(
-            &pts.iter()
-                .map(|[x, y]| [x / 255.0, y / 255.0])
-                .collect::<Vec<_>>(),
-        );
-        let line: Vec<egui::Pos2> = (0..=64)
-            .map(|i| {
-                let x = i as f64 / 64.0;
-                to(x * 255.0, spline.eval(x).clamp(0.0, 1.0) * 255.0)
-            })
-            .collect();
-        p.add(egui::Shape::line(line, Stroke::new(1.5, color)));
-        for [x, y] in &pts {
-            p.circle(to(*x, *y), 4.5, BG2, Stroke::new(1.5, color));
-        }
-        let near = |q: egui::Pos2| pts.iter().position(|[x, y]| to(*x, *y).distance(q) < 10.0);
-        let mut new_pts: Option<(Vec<[f64; 2]>, bool)> = None;
-        if resp.double_clicked() {
-            if let Some(i) = resp.interact_pointer_pos().and_then(near) {
-                if i != 0 && i != pts.len() - 1 {
-                    let mut v = pts.clone();
-                    v.remove(i);
-                    new_pts = Some((v, true));
-                }
-            }
-        } else if resp.drag_started() {
-            if let Some(q) = resp.interact_pointer_pos() {
-                self.curve_drag = near(q).or_else(|| {
-                    let (x, _) = from(q);
-                    let y = spline.eval(x / 255.0).clamp(0.0, 1.0) * 255.0;
-                    let mut v = pts.clone();
-                    v.push([x.round(), y.round()]);
-                    v.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap());
-                    let at = v.iter().position(|p| p[0] == x.round());
-                    new_pts = Some((v, false));
-                    at
-                });
-            }
-        } else if resp.dragged() {
-            if let (Some(i), Some(q)) = (self.curve_drag, resp.interact_pointer_pos()) {
-                let (mut x, y) = from(q);
-                let mut v = pts.clone();
-                if i < v.len() {
-                    // Kept between its neighbours; the end points keep their x.
-                    let lo = if i == 0 { 0.0 } else { v[i - 1][0] + 1.0 };
-                    let hi = if i + 1 == v.len() {
-                        255.0
-                    } else {
-                        v[i + 1][0] - 1.0
-                    };
-                    if i == 0 || i + 1 == v.len() {
-                        x = v[i][0];
-                    }
-                    v[i] = [x.clamp(lo, hi).round(), y.round()];
-                    new_pts = Some((v, false));
-                }
-            }
-        }
-        if resp.drag_stopped() {
-            self.curve_drag = None;
-            new_pts = Some((new_pts.map(|n| n.0).unwrap_or(pts.clone()), true));
-        }
-        if let Some((v, done)) = new_pts {
-            let ch = self.curve_ch;
-            self.change(
-                move |s| s.curves[ch] = flightroom_engine::params::clean_curve(&v),
-                done,
-            );
-        }
-        ui.add_space(4.0);
-        if pts != LINEAR_CURVE.to_vec() && ui.small_button("Straighten this curve").clicked() {
-            let ch = self.curve_ch;
-            self.change(move |s| s.curves[ch] = LINEAR_CURVE.to_vec(), true);
         }
     }
 

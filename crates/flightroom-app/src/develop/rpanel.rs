@@ -60,6 +60,13 @@ impl Develop {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 self.histogram_ui(ui);
                 self.shot_line(ui);
+                if self.curve_mode.is_empty() {
+                    self.curve_mode = if sh.cfg.curve_mode.is_empty() { "parametric".into() } else { sh.cfg.curve_mode.clone() };
+                }
+                if std::mem::take(&mut self.curve_mode_changed) {
+                    sh.cfg.curve_mode = self.curve_mode.clone();
+                    sh.cfg.save();
+                }
                 let c = &mut sh.cfg;
                 if self.scope.ui(ui, scope::Cfg { open: &mut c.scope_open, space: &mut c.scope_space, zoom: &mut c.scope_zoom }) {
                     c.save();
@@ -241,10 +248,8 @@ impl Develop {
     fn section_body(&mut self, ui: &mut Ui, sec: &Section) {
         match sec.id {
             "basic" => self.basic_body(ui),
-            "curve" => {
-                self.curve_editor(ui);
-                self.groups(ui, sec, &[]);
-            }
+            "curve" => self.tone_curve(ui),
+            "grading" => self.color_grading(ui),
             "color" => self.mixer(ui),
             "detail" => {
                 self.denoise_ui(ui);
@@ -261,7 +266,7 @@ impl Develop {
 
     /// A section's plain sliders in their groups (3.x Groups): titled unless the
     /// section has one group named as itself; a tone mapper's group only with that mapper.
-    fn groups(&mut self, ui: &mut Ui, sec: &Section, only: &[&str]) {
+    pub(super) fn groups(&mut self, ui: &mut Ui, sec: &Section, only: &[&str]) {
         let tm = self.open.as_ref().map(|o| o.s.tone_map.clone()).unwrap_or_default();
         let mut first = true;
         for g in sec.groups {

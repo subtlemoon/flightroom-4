@@ -1553,6 +1553,22 @@ mod shots {
                 quick(&mut h);
                 save(&mut h, "develop-scroll");
             }
+            if want("develop-curve") {
+                // Tone curve (point mode) and Color grading open, the rest closed.
+                {
+                    let app = h.state_mut();
+                    app.sh.cfg.dev_open = vec!["curve".into(), "grading".into(), "-mood".into()];
+                    app.sh.cfg.curve_mode = "curve".into();
+                    app.develop.curve_mode = "curve".into();
+                }
+                h.event(egui::Event::PointerMoved(egui::pos2(1450.0, 700.0)));
+                for _ in 0..1 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -80.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
+                quick(&mut h);
+                save(&mut h, "develop-curve");
+            }
             if want("retouch") {
                 h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
                 settle(&mut h);

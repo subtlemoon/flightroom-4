@@ -125,7 +125,8 @@ pub enum Done {
     Opened(Box<Opened>),
     /// RGBA, top row first; `full`: the whole picture's size at this scale.
     /// The histogram's small render in Melissa RGB (the histogram and Vectorscope count it).
-    Hist { id: String, w: u32, h: u32, rgba: Vec<u8> },
+    /// `pre`: the same without the tone curve (what goes into it, drawn behind the curve).
+    Hist { id: String, w: u32, h: u32, rgba: Vec<u8>, pre: Vec<u8> },
     Drawn {
         gen: u64,
         id: String,
@@ -647,7 +648,15 @@ fn run(
                         ren.mask_view = None;
                         let mut part = None;
                         if let Ok((w2, h2, px, _)) = draw_view(&mut ren, p, &s, hw, hh, Place::Fit, &mut part) {
-                            let _ = done.send(Done::Hist { id: id.clone(), w: w2, h: h2, rgba: px });
+                            let mut flat = s.clone();
+                            for c in flat.curves.iter_mut() {
+                                *c = flightroom_engine::params::LINEAR_CURVE.to_vec();
+                            }
+                            for k in ["pShadows", "pDarks", "pLights", "pHighlights"] {
+                                flat.set(k, 0.0);
+                            }
+                            let pre = draw_view(&mut ren, p, &flat, hw, hh, Place::Fit, &mut part).map(|r| r.2).unwrap_or_default();
+                            let _ = done.send(Done::Hist { id: id.clone(), w: w2, h: h2, rgba: px, pre });
                         }
                         ren.melissa = false;
                     }

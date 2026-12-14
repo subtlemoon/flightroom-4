@@ -116,6 +116,8 @@ pub struct Config {
     /// The profile new photos start with (3.x flightroom-last-profile): the one last picked; "" = not set yet.
     pub start_profile_dev: String,
     pub overlay_open: bool,
+    /// Tone curve's Adjust tab (3.x flightroom-curve-mode): parametric, curve, curveR, curveG, curveB.
+    pub curve_mode: String,
 }
 
 impl Default for Config {
@@ -151,6 +153,7 @@ impl Default for Config {
             presets_open: true,
             start_profile_dev: String::new(),
             overlay_open: false,
+            curve_mode: String::new(),
         }
     }
 }
