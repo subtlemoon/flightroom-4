@@ -1764,6 +1764,7 @@ name = "flightroom-app"
 version = "4.0.0-beta.1"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "dirs",
  "eframe",
  "egui",

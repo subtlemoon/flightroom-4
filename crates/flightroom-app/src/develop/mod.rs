@@ -11,6 +11,8 @@ mod psdlayers;
 pub mod psdsave;
 mod retouch;
 mod rtmenu;
+mod rpanel;
+mod scope;
 pub use masking::ai_ring;
 pub use engine::{export_batch, ExportItem, ExportMsg, ExportOpts};
 pub mod panels;
@@ -29,7 +31,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const PANEL: f32 = 340.0;
+const PANEL: f32 = 316.0;
 const CELL: f32 = 96.0;
 const STRIP: f32 = 112.0;
 
@@ -87,6 +89,8 @@ struct Open {
     problem: Option<String>,
     frame: [f64; 2],
     camera: String,
+    model: Option<String>,
+    shot: String,
     denoised: bool,
     raw_file: bool,
     sensor: [f64; 2],
@@ -124,7 +128,6 @@ pub struct Develop {
     /// The point of the frame at the stage's centre while zoomed (fractions of the frame).
     zoom: Option<(f64, f64)>,
     before: bool,
-    sections: HashSet<&'static str>,
     mixer: usize,
     curve_ch: usize,
     curve_drag: Option<usize>,
@@ -139,6 +142,7 @@ pub struct Develop {
     docs: psdsave::Docs,
     export: Option<crate::export_dialog::ExportDialog>,
     hist: Box<[[u32; 256]; 3]>,
+    scope: scope::Scope,
     scroll_strip: bool,
     mk: masking::Masking,
     /// AI Denoise running: tiles done, of how many, since when.
@@ -168,7 +172,6 @@ impl Develop {
             dirty: false,
             zoom: None,
             before: false,
-            sections: ["basic", "mood"].into(),
             mixer: 0,
             curve_ch: 0,
             curve_drag: None,
@@ -181,6 +184,7 @@ impl Develop {
             docs: Default::default(),
             export: None,
             hist: Box::new([[0; 256]; 3]),
+            scope: Default::default(),
             scroll_strip: true,
             mk: masking::Masking::new(ai),
             dn_run: None,
@@ -443,6 +447,8 @@ impl Develop {
                         problem: o.problem,
                         frame: o.frame,
                         camera: o.camera,
+                        model: o.model,
+                        shot: o.shot,
                         denoised: o.denoised,
                         raw_file: o.raw_file,
                         sensor: o.sensor,
@@ -473,6 +479,7 @@ impl Develop {
                         egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                     if place == Place::Fit {
                         self.histogram(&rgba);
+                        self.scope.set_pixels(&rgba, w as usize, h as usize);
                     }
                     let before = self.sent.as_ref().is_some_and(|s| s.3);
                     match &mut self.shown {
@@ -637,7 +644,7 @@ impl Develop {
                         top: 0,
                         bottom: 0,
                     })
-                    .stroke(Stroke::new(1.0, LINE)),
+                    ,
             )
             .show(ui, |ui| self.bar(ui));
         if let Some(t) = self.rt.toast.take() {
@@ -646,25 +653,25 @@ impl Develop {
         if self.rt.on {
             egui::Panel::top("rt-menus")
                 .exact_size(28.0)
-                .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(12, 2)).stroke(Stroke::new(1.0, LINE)))
+                .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(12, 2)))
                 .show(ui, |ui| self.rt_menus(ui));
             egui::Panel::top("rt-opts")
                 .exact_size(44.0)
-                .frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(16, 0)).stroke(Stroke::new(1.0, LINE)))
+                .frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(16, 0)))
                 .show(ui, |ui| self.rt_options(ui));
             egui::Panel::left("rt-tools")
                 .exact_size(52.0)
-                .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+                .frame(egui::Frame::new().fill(BG2))
                 .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.rt_tools(ui)));
         } else if self.mk.on {
             egui::Panel::left("dev-masks")
                 .exact_size(260.0)
-                .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+                .frame(egui::Frame::new().fill(BG2))
                 .show(ui, |ui| self.mask_panel(ui));
         }
         egui::Panel::right("dev-panel")
             .exact_size(PANEL)
-            .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+            .frame(egui::Frame::new().fill(BG2))
             .show(ui, |ui| {
                 if self.rt.on {
                     self.rt_panel(ui);
@@ -672,12 +679,12 @@ impl Develop {
                     self.histogram_ui(ui);
                     self.mask_adjust(ui);
                 } else {
-                    self.panel(ui);
+                    self.panel(ui, sh);
                 }
             });
         egui::Panel::bottom("dev-strip")
             .exact_size(STRIP)
-            .frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE)))
+            .frame(egui::Frame::new().fill(BG2))
             .show(ui, |ui| self.filmstrip(ui, sh));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(STAGE))
@@ -1145,117 +1152,6 @@ impl Develop {
         }
     }
 
-    fn panel(&mut self, ui: &mut Ui) {
-        self.histogram_ui(ui);
-        let Some(o) = self.open.as_ref() else {
-            return;
-        };
-        let enabled = o.problem.is_none();
-        let as_shot = o.as_shot;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let open = self.sections.contains("mood");
-                if panels::header(ui, "AI grade", open, false).0 {
-                    if open {
-                        self.sections.remove("mood");
-                    } else {
-                        self.sections.insert("mood");
-                    }
-                }
-                if open {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin { left: 16, right: 16, top: 10, bottom: 12 })
-                        .show(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.grade_ui(ui)));
-                }
-                let open = self.sections.contains("presets");
-                if panels::header(ui, "Presets", open, false).0 {
-                    if open {
-                        self.sections.remove("presets");
-                    } else {
-                        self.sections.insert("presets");
-                    }
-                }
-                if open {
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 12 })
-                        .show(ui, |ui| ui.add_enabled_ui(enabled, |ui| self.presets_ui(ui)));
-                } else {
-                    self.presets_closed();
-                }
-                for sec in SECTIONS {
-                    let edited = self
-                        .open
-                        .as_ref()
-                        .is_some_and(|o| section_edited(&o.s, sec.id, o.as_shot));
-                    let open = self.sections.contains(sec.id);
-                    let (toggle, reset) = panels::header(ui, sec.title, open, edited && enabled);
-                    if toggle {
-                        if open {
-                            self.sections.remove(sec.id);
-                        } else {
-                            self.sections.insert(sec.id);
-                        }
-                    }
-                    if reset {
-                        self.change(|s| reset_section(s, sec.id, as_shot), true);
-                    }
-                    if !open {
-                        continue;
-                    }
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin {
-                            left: 16,
-                            right: 16,
-                            top: 8,
-                            bottom: 12,
-                        })
-                        .show(ui, |ui| {
-                            ui.add_enabled_ui(enabled, |ui| {
-                                match sec.id {
-                                    "basic" => self.basic_top(ui),
-                                    "curve" => self.curve_editor(ui),
-                                    "color" => self.mixer(ui),
-                                    "lens" => self.lens_top(ui),
-                                    "effects" => self.effects_top(ui),
-                                    "detail" => self.denoise_ui(ui),
-                                    _ => {}
-                                }
-                                for g in sec.groups {
-                                    let tm = self
-                                        .open
-                                        .as_ref()
-                                        .map(|o| o.s.tone_map.clone())
-                                        .unwrap_or_default();
-                                    if g.tm.is_some_and(|t| t != tm) {
-                                        continue;
-                                    }
-                                    ui.add_space(6.0);
-                                    ui.label(egui::RichText::new(g.title).size(12.0).color(MUTED));
-                                    for sl in g.sliders {
-                                        self.slider_row(
-                                            ui,
-                                            sl.key,
-                                            sl.label,
-                                            sl.step,
-                                            sl.decimals,
-                                            enabled,
-                                        );
-                                    }
-                                }
-                            });
-                        });
-                }
-                ui.add_space(16.0);
-                if !self.graphics.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        ui.label(widgets::faint(format!("Drawn on {}", self.graphics)));
-                    });
-                }
-            });
-    }
-
     fn slider_row(
         &mut self,
         ui: &mut Ui,
@@ -1302,140 +1198,11 @@ impl Develop {
         }
     }
 
-    fn basic_top(&mut self, ui: &mut Ui) {
-        let Some(o) = &self.open else { return };
-        let (mut profile, mut bw, mut wb, mut tm) = (
-            o.s.profile.clone(),
-            o.s.bw,
-            o.s.wb.clone(),
-            o.s.tone_map.clone(),
-        );
-        let as_shot = o.as_shot;
-        let look = o.s.look.clone();
-        let mut look_pick = None;
-        egui::Grid::new("dev-basic")
-            .num_columns(2)
-            .spacing([12.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(widgets::dim("Treatment"));
-                ui.horizontal(|ui| {
-                    widgets::segmented(ui, &mut bw, &[(false, "Color"), (true, "Black & White")]);
-                });
-                ui.end_row();
-                ui.label(widgets::dim("Profile"));
-                egui::ComboBox::from_id_salt("dev-profile")
-                    .width(180.0)
-                    .selected_text(
-                        PROFILES
-                            .iter()
-                            .find(|(k, _)| *k == profile)
-                            .map_or("Adobe Color", |p| p.1),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (k, l) in PROFILES {
-                            ui.selectable_value(&mut profile, k.to_string(), l);
-                        }
-                    });
-                ui.end_row();
-                ui.label(widgets::dim("Look"));
-                look_pick = look_picker(ui, &look);
-                ui.end_row();
-                ui.label(widgets::dim("WB"));
-                egui::ComboBox::from_id_salt("dev-wb")
-                    .width(180.0)
-                    .selected_text(wb.clone())
-                    .show_ui(ui, |ui| {
-                        for (k, _, _) in WB_PRESETS.iter().filter(|(k, _, _)| *k != "Auto") {
-                            ui.selectable_value(&mut wb, k.to_string(), *k);
-                        }
-                    });
-                ui.end_row();
-                ui.label(widgets::dim("Tone mapper"));
-                egui::ComboBox::from_id_salt("dev-tm")
-                    .width(180.0)
-                    .selected_text(
-                        TONE_MAPPERS
-                            .iter()
-                            .find(|(k, _)| *k == tm)
-                            .map_or("None", |p| p.1),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (k, l) in TONE_MAPPERS {
-                            ui.selectable_value(&mut tm, k.to_string(), l);
-                        }
-                    });
-                ui.end_row();
-            });
-        let o = self.open.as_ref().unwrap();
-        if profile != o.s.profile || bw != o.s.bw || tm != o.s.tone_map {
-            self.change(
-                |s| {
-                    if s.profile != profile && profile == "agx" && s.tone_map == "none" {
-                        s.tone_map = "agx".into();
-                    } else {
-                        s.tone_map = tm;
-                    }
-                    s.profile = profile;
-                    s.bw = bw;
-                },
-                true,
-            );
-        }
-        match look_pick {
-            Some(LookPick::Set(id)) => self.change(|s| s.look = id, true),
-            Some(LookPick::Add) => {
-                #[cfg(windows)]
-                let picked = rfd::FileDialog::new().set_title("Add a look (.cube file)").add_filter("Look (.cube)", &["cube", "CUBE"]).pick_file();
-                #[cfg(not(windows))]
-                let picked = std::env::var_os("FR4_PICK_FILE").map(std::path::PathBuf::from);
-                if let Some(p) = picked {
-                    match flightroom_engine::looks::import(&p) {
-                        Ok(id) => self.change(|s| s.look = id, true),
-                        Err(e) => self.error = Some(format!("Couldn't add that look: {e}")),
-                    }
-                }
-            }
-            Some(LookPick::Folder) => {
-                if let Some(d) = flightroom_engine::looks::dir() {
-                    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
-                    let _ = std::process::Command::new(opener).arg(d).spawn();
-                }
-            }
-            None => {}
-        }
-        if !self.open.as_ref().unwrap().s.look.is_empty() {
-            self.slider_row(ui, "lookAmount", "Look amount", 1.0, 0, true);
-        }
-        if wb != self.open.as_ref().unwrap().s.wb {
-            self.change(
-                |s| {
-                    match WB_PRESETS.iter().find(|(k, _, _)| *k == wb) {
-                        Some(("As Shot", _, _)) => {
-                            s.set("temp", as_shot.temp);
-                            s.set("tint", as_shot.tint);
-                        }
-                        Some((_, t, n)) if *t > 0.0 => {
-                            s.set("temp", *t);
-                            s.set("tint", *n);
-                        }
-                        _ => {}
-                    }
-                    s.wb = wb;
-                },
-                true,
-            );
-        }
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new("White balance").size(12.0).color(MUTED));
-        self.slider_row(ui, "temp", "Temp", 50.0, 0, true);
-        self.slider_row(ui, "tint", "Tint", 1.0, 0, true);
-    }
-
     fn lens_top(&mut self, ui: &mut Ui) {
         let Some(o) = &self.open else { return };
         let (mut ca, mut lp) = (o.s.remove_ca, o.s.lens_profile);
-        ui.checkbox(&mut ca, "Remove chromatic aberration");
-        ui.checkbox(&mut lp, "Use the lens's own corrections");
+        crate::widgets::check(ui, &mut ca, "Remove chromatic aberration");
+        crate::widgets::check(ui, &mut lp, "Use the lens's own corrections");
         if ca != o.s.remove_ca || lp != o.s.lens_profile {
             self.change(
                 |s| {
@@ -1444,89 +1211,6 @@ impl Develop {
                 },
                 true,
             );
-        }
-    }
-
-    fn effects_top(&mut self, ui: &mut Ui) {
-        let Some(o) = &self.open else { return };
-        let (mut vs, mut gs) = (o.s.or("vignetteStyle", 1.0), o.s.or("glowStyle", 2.0));
-        egui::Grid::new("dev-fx")
-            .num_columns(2)
-            .spacing([12.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(widgets::dim("Vignette style"));
-                egui::ComboBox::from_id_salt("dev-vs")
-                    .width(170.0)
-                    .selected_text(
-                        VIGNETTE_STYLES
-                            .iter()
-                            .find(|(k, _)| *k == vs)
-                            .map_or("", |p| p.1),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (k, l) in VIGNETTE_STYLES {
-                            ui.selectable_value(&mut vs, k, l);
-                        }
-                    });
-                ui.end_row();
-                ui.label(widgets::dim("Glow style"));
-                egui::ComboBox::from_id_salt("dev-gs")
-                    .width(170.0)
-                    .selected_text(
-                        GLOW_STYLES
-                            .iter()
-                            .find(|(k, _)| *k == gs)
-                            .map_or("", |p| p.1),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (k, l) in GLOW_STYLES {
-                            ui.selectable_value(&mut gs, k, l);
-                        }
-                    });
-                ui.end_row();
-            });
-        if vs != o.s.or("vignetteStyle", 1.0) || gs != o.s.or("glowStyle", 2.0) {
-            self.change(
-                |s| {
-                    s.set("vignetteStyle", vs);
-                    s.set("glowStyle", gs);
-                },
-                true,
-            );
-        }
-    }
-
-    fn mixer(&mut self, ui: &mut Ui) {
-        let bw = self.open.as_ref().is_some_and(|o| o.s.bw);
-        if bw {
-            self.mixer = 3;
-            ui.label(
-                egui::RichText::new("Black & white mix")
-                    .size(12.0)
-                    .color(MUTED),
-            );
-        } else {
-            if self.mixer == 3 {
-                self.mixer = 0;
-            }
-            widgets::segmented(
-                ui,
-                &mut self.mixer,
-                &[(0, "Hue"), (1, "Saturation"), (2, "Luminance")],
-            );
-        }
-        ui.add_space(4.0);
-        let kind = ["hue", "sat", "lum", "gray"][self.mixer];
-        for (i, c) in COLORS.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 36.0), Sense::hover());
-                ui.painter().circle_filled(
-                    egui::pos2(r.center().x, r.top() + 9.0),
-                    4.0,
-                    MIX_COLORS[i],
-                );
-                ui.vertical(|ui| self.slider_row(ui, &format!("{kind}{i}"), c, 1.0, 0, true));
-            });
         }
     }
 
@@ -1644,44 +1328,6 @@ impl Develop {
             let ch = self.curve_ch;
             self.change(move |s| s.curves[ch] = LINEAR_CURVE.to_vec(), true);
         }
-    }
-
-    fn histogram_ui(&self, ui: &mut Ui) {
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 120.0), Sense::hover());
-        let r = rect.shrink2(egui::vec2(16.0, 12.0));
-        let p = ui.painter();
-        p.rect_filled(r, CornerRadius::same(R), WELL);
-        let max = self
-            .hist
-            .iter()
-            .flat_map(|c| c[2..254].iter())
-            .copied()
-            .max()
-            .unwrap_or(1)
-            .max(1) as f32;
-        let cols = [
-            egui::Color32::from_rgba_unmultiplied(230, 80, 80, 110),
-            egui::Color32::from_rgba_unmultiplied(80, 200, 110, 110),
-            egui::Color32::from_rgba_unmultiplied(90, 130, 235, 110),
-        ];
-        for (c, col) in self.hist.iter().zip(cols) {
-            let mut mesh = egui::Mesh::default();
-            for i in 0..256 {
-                let x = r.left() + i as f32 / 255.0 * r.width();
-                let h = ((c[i] as f32 / max).min(1.0)).sqrt() * (r.height() - 4.0);
-                mesh.colored_vertex(egui::pos2(x, r.bottom()), col);
-                mesh.colored_vertex(egui::pos2(x, r.bottom() - h), col);
-                if i > 0 {
-                    let k = (i as u32) * 2;
-                    mesh.add_triangle(k - 2, k - 1, k);
-                    mesh.add_triangle(k - 1, k + 1, k);
-                }
-            }
-            p.add(mesh);
-        }
-        ui.painter()
-            .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, LINE));
     }
 
     fn filmstrip(&mut self, ui: &mut Ui, sh: &mut Shared) {
@@ -1896,7 +1542,7 @@ fn look_picker(ui: &mut Ui, look: &str) -> Option<LookPick> {
     let mut pick = None;
     let missing = !look.is_empty() && looks::look_table(look).is_none();
     let shown = if missing { format!("{} (missing)", looks::look_name(look)) } else { looks::look_name(look) };
-    egui::ComboBox::from_id_salt("dev-look").width(180.0).selected_text(shown).show_ui(ui, |ui| {
+    crate::widgets::Dd::from_id_salt("dev-look").width(180.0).selected_text(shown).show_ui(ui, |ui| {
         if ui.selectable_label(look.is_empty(), "None").clicked() {
             pick = Some(LookPick::Set(String::new()));
         }

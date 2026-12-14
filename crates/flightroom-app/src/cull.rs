@@ -127,6 +127,11 @@ impl Cull {
         self.scan = Some(rx);
     }
 
+    /// Back to the folder list (Home's "All folders").
+    pub fn close_folder(&mut self, sh: &mut Shared) {
+        self.close(sh);
+    }
+
     fn close(&mut self, sh: &mut Shared) {
         self.folder = None;
         self.photos.clear();
@@ -369,9 +374,9 @@ impl Cull {
             return;
         }
         self.keys(ui, sh);
-        egui::Panel::top("cull-bar").exact_size(64.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 12, right: 16, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.bar(ui, sh));
+        egui::Panel::top("cull-bar").exact_size(64.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 12, right: 16, top: 0, bottom: 0 })).show(ui, |ui| self.bar(ui, sh));
         if sh.cfg.filmstrip {
-            egui::Panel::bottom("cull-strip").exact_size(STRIP).frame(egui::Frame::new().fill(BG2).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.filmstrip(ui, sh));
+            egui::Panel::bottom("cull-strip").exact_size(STRIP).frame(egui::Frame::new().fill(BG2)).show(ui, |ui| self.filmstrip(ui, sh));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(STAGE)).show(ui, |ui| self.stage(ui, sh));
         self.delete_dialog(ui, sh);
@@ -584,7 +589,7 @@ impl Cull {
             let measured = self.ar.measured_count(&self.photos);
             let label = if sh.cfg.filter == "rejects" { "Likely rejects".to_string() } else { star_filters().into_iter().find(|(k, _)| *k == sh.cfg.filter).map_or("Stars…".to_string(), |(_, l)| l) };
             let before = sh.cfg.filter.clone();
-            egui::ComboBox::from_id_salt("cull-stars").selected_text(label).width(140.0).show_ui(ui, |ui| {
+            crate::widgets::Dd::from_id_salt("cull-stars").selected_text(label).width(140.0).show_ui(ui, |ui| {
                 for (k, l) in star_filters() {
                     ui.selectable_value(&mut sh.cfg.filter, k, l);
                 }
@@ -608,15 +613,15 @@ impl Cull {
                 let more = egui::containers::menu::MenuButton::from_button(egui::Button::image(theme::icon("more", 18.0, TEXT2)).frame(false).min_size(egui::vec2(32.0, 32.0)));
                 more.ui(ui, |ui| {
                     ui.set_min_width(260.0);
-                    if ui.checkbox(&mut sh.cfg.auto_advance, "Go to the next photo after rating").changed() {
+                    if crate::widgets::check(ui, &mut sh.cfg.auto_advance, "Go to the next photo after rating").changed() {
                         sh.cfg.save();
                     }
-                    if ui.checkbox(&mut self.show_focus, "Show focus points (F)").changed() {}
-                    if ui.checkbox(&mut sh.cfg.subfolders, "Include subfolders").changed() {
+                    if crate::widgets::check(ui, &mut self.show_focus, "Show focus points (F)").changed() {}
+                    if crate::widgets::check(ui, &mut sh.cfg.subfolders, "Include subfolders").changed() {
                         sh.cfg.save();
                         self.rescan(sh);
                     }
-                    if ui.checkbox(&mut sh.cfg.filmstrip, "Filmstrip").changed() {
+                    if crate::widgets::check(ui, &mut sh.cfg.filmstrip, "Filmstrip").changed() {
                         sh.cfg.save();
                     }
                     ui.separator();
@@ -683,7 +688,7 @@ impl Cull {
             g => format!("Only {}", subject_name(g).to_lowercase()),
         };
         let mut view = self.subject_view.clone();
-        let r = egui::ComboBox::from_id_salt("cull-subject")
+        let r = crate::widgets::Dd::from_id_salt("cull-subject")
             .selected_text(label)
             .width(if finding { 170.0 } else { 140.0 })
             .show_ui(ui, |ui| {

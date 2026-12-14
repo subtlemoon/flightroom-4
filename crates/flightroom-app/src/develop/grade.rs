@@ -405,10 +405,10 @@ impl Develop {
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.checkbox(&mut self.gr.subject, "Subject").on_hover_text("Finds the subject with AI and gives it its own mask and grade, so it stands out in the mood").changed() {
+                if crate::widgets::check(ui, &mut self.gr.subject, "Subject").on_hover_text("Finds the subject with AI and gives it its own mask and grade, so it stands out in the mood").changed() {
                     self.gr.opts_changed = true;
                 }
-                if ui.checkbox(&mut self.gr.look, "Look").on_hover_text("A vision model on this computer looks at the photo first (the place, the light, the subject) and the grade, glow and vignette follow what it sees").changed() {
+                if crate::widgets::check(ui, &mut self.gr.look, "Look").on_hover_text("A vision model on this computer looks at the photo first (the place, the light, the subject) and the grade, glow and vignette follow what it sees").changed() {
                     self.gr.opts_changed = true;
                 }
             });

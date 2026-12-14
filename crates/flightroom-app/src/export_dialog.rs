@@ -117,7 +117,7 @@ impl ExportDialog {
                     }
                     opts.push(("rated", format!("Rated photos in this folder ({})", self.c.rated.len()), !self.c.rated.is_empty()));
                     let cur = opts.iter().find(|o| o.0 == self.which).map_or(String::new(), |o| o.1.clone());
-                    egui::ComboBox::from_id_salt("export-which").width(300.0).selected_text(cur).show_ui(ui, |ui| {
+                    crate::widgets::Dd::from_id_salt("export-which").width(300.0).selected_text(cur).show_ui(ui, |ui| {
                         for (k, label, on) in &opts {
                             if ui.add_enabled(*on, egui::Button::selectable(self.which == *k, label.as_str())).clicked() {
                                 self.which = k;
@@ -127,7 +127,7 @@ impl ExportDialog {
                     ui.end_row();
                     ui.label("Size");
                     let cur = SIZES.iter().find(|s| s.1 == sh.cfg.export_edge).map_or("Full size", |s| s.0);
-                    egui::ComboBox::from_id_salt("export-size").width(300.0).selected_text(cur).show_ui(ui, |ui| {
+                    crate::widgets::Dd::from_id_salt("export-size").width(300.0).selected_text(cur).show_ui(ui, |ui| {
                         for &(label, v) in SIZES {
                             ui.selectable_value(&mut sh.cfg.export_edge, v, label);
                         }
@@ -160,7 +160,7 @@ impl ExportDialog {
                     ui.end_row();
                     ui.label("Existing").on_hover_text("When a JPEG of the same name is already in the folder");
                     let cur = if sh.cfg.export_replace { "Replace the old file" } else { "Keep both (add -2, -3…)" };
-                    egui::ComboBox::from_id_salt("export-replace").width(300.0).selected_text(cur).show_ui(ui, |ui| {
+                    crate::widgets::Dd::from_id_salt("export-replace").width(300.0).selected_text(cur).show_ui(ui, |ui| {
                         ui.selectable_value(&mut sh.cfg.export_replace, false, "Keep both (add -2, -3…)");
                         ui.selectable_value(&mut sh.cfg.export_replace, true, "Replace the old file");
                     });

@@ -1794,7 +1794,7 @@ impl Develop {
                 }
                 if let Some(r) = o.range.as_mut() {
                     let opts: &[(f64, &str)] = if tool == "sponge" { &[(1.0, "Desaturate"), (0.0, "Saturate")] } else { &[(0.0, "Shadows"), (1.0, "Midtones"), (2.0, "Highlights")] };
-                    egui::ComboBox::from_id_salt("rt-range")
+                    crate::widgets::Dd::from_id_salt("rt-range")
                         .selected_text(opts.iter().find(|x| x.0 == *r).map_or("", |x| x.1))
                         .show_ui(ui, |ui| {
                             for (v, n) in opts {
@@ -1804,13 +1804,13 @@ impl Develop {
                     ui.add_space(10.0);
                 }
                 if let Some(p) = o.protect.as_mut() {
-                    ui.checkbox(p, "Protect Tones");
+                    crate::widgets::check(ui, p, "Protect Tones");
                 }
                 self.rt.opts.insert(tool, o);
             }
             match tool {
                 "clone" | "heal" => {
-                    ui.checkbox(&mut self.rt.aligned, "Aligned");
+                    crate::widgets::check(ui, &mut self.rt.aligned, "Aligned");
                     ui.label(widgets::faint("Alt+click sets the source"));
                 }
                 "spot" => {
@@ -1829,7 +1829,7 @@ impl Develop {
                         }
                     }
                     ui.add_space(10.0);
-                    egui::ComboBox::from_id_salt("rt-gcol")
+                    crate::widgets::Dd::from_id_salt("rt-gcol")
                         .selected_text(match self.rt.grad_colors {
                             "fgtrans" => "Foreground to Transparent",
                             "bw" => "Black, White",
@@ -1842,7 +1842,7 @@ impl Develop {
                                 }
                             }
                         });
-                    ui.checkbox(&mut self.rt.grad_reverse, "Reverse");
+                    crate::widgets::check(ui, &mut self.rt.grad_reverse, "Reverse");
                     let mut o = self.rt.grad_opacity;
                     if num_field(ui, "Opacity", &mut o, 1.0..=100.0, "%", "") {
                         self.rt.grad_opacity = o;
@@ -1891,7 +1891,7 @@ impl Develop {
                         None => TypeOpts { font: self.rt.type_opts.font.clone(), ..self.rt.type_opts },
                     };
                     let before = (t.font.clone(), t.size, t.bold, t.italic, t.align);
-                    egui::ComboBox::from_id_salt("rt-font").selected_text(t.font.clone()).show_ui(ui, |ui| {
+                    crate::widgets::Dd::from_id_salt("rt-font").selected_text(t.font.clone()).show_ui(ui, |ui| {
                         for f in ["Arial", "Helvetica", "Segoe UI", "Verdana", "Tahoma", "Georgia", "Times New Roman", "Courier New", "Impact", "Comic Sans MS"] {
                             if ui.selectable_label(t.font == f, f).clicked() {
                                 t.font = f.into();
@@ -1928,9 +1928,9 @@ impl Develop {
                 t if shape_kind(t).is_some() => {
                     let o = &mut self.rt.shape_opts;
                     let mut fill = !o.no_fill;
-                    ui.checkbox(&mut fill, "Fill");
+                    crate::widgets::check(ui, &mut fill, "Fill");
                     o.no_fill = !fill;
-                    ui.checkbox(&mut o.stroke_on, "Stroke");
+                    crate::widgets::check(ui, &mut o.stroke_on, "Stroke");
                     if o.stroke_on || t == "line" {
                         let mut w = (o.stroke_w * l).round().max(1.0);
                         if num_field(ui, "Width", &mut w, 1.0..=500.0, " px", "") {
@@ -1945,7 +1945,7 @@ impl Develop {
                     }
                     if t == "polygonShape" {
                         num_field(ui, "Sides", &mut o.sides, 3.0..=40.0, "", "");
-                        ui.checkbox(&mut o.star, "Star");
+                        crate::widgets::check(ui, &mut o.star, "Star");
                     }
                     ui.label(widgets::faint("Foreground fills it, background strokes it; Shift for a square, Alt from the middle"));
                 }
@@ -1990,7 +1990,7 @@ impl Develop {
             let group = cur.as_ref().is_some_and(|l| rx::kind_of(l) == "group");
             let name = if blend == "pass" { "Pass Through" } else { rx::BLEND_MODES.iter().find(|b| b.0 == blend).map_or("Normal", |b| b.1) };
             ui.add_enabled_ui(has, |ui| {
-                egui::ComboBox::from_id_salt("rt-blend").width(ui.available_width()).selected_text(name).show_ui(ui, |ui| {
+                crate::widgets::Dd::from_id_salt("rt-blend").width(ui.available_width()).selected_text(name).show_ui(ui, |ui| {
                     if group && ui.selectable_label(blend == "pass", "Pass Through").clicked() {
                         self.change_layer(&cid, |l| l["blend"] = json!("pass"), true);
                     }
@@ -2332,7 +2332,7 @@ impl Develop {
         ui.add_space(4.0);
         let check = |me: &mut Self, ui: &mut Ui, key: &'static str, label: &str| {
             let mut v = rx::truthy(a, key);
-            if ui.checkbox(&mut v, label).changed() {
+            if crate::widgets::check(ui, &mut v, label).changed() {
                 set(me, Box::new(move |a| a[key] = json!(v)), true);
             }
         };
@@ -2373,7 +2373,7 @@ impl Develop {
             }
             "selective" => {
                 let col = a["color"].as_str().unwrap_or("reds").to_string();
-                egui::ComboBox::from_id_salt("rt-selcol").selected_text(SELECTIVE_COLORS.iter().find(|c| c.0 == col).map_or("Reds", |c| c.1)).show_ui(ui, |ui| {
+                crate::widgets::Dd::from_id_salt("rt-selcol").selected_text(SELECTIVE_COLORS.iter().find(|c| c.0 == col).map_or("Reds", |c| c.1)).show_ui(ui, |ui| {
                     for (k, n) in SELECTIVE_COLORS {
                         if ui.selectable_label(col == *k, *n).clicked() {
                             let k = k.to_string();
@@ -2458,7 +2458,7 @@ impl Develop {
                 if t == "photo" {
                     let cur = nums3(&a["color"]);
                     let name = PHOTO_FILTERS.iter().find(|(_, c)| c.iter().zip(cur).all(|(x, y)| (x - y).abs() < 1e-3)).map_or("Custom", |f| f.0);
-                    egui::ComboBox::from_id_salt("rt-photof").selected_text(name).show_ui(ui, |ui| {
+                    crate::widgets::Dd::from_id_salt("rt-photof").selected_text(name).show_ui(ui, |ui| {
                         for (n, c) in PHOTO_FILTERS {
                             if ui.selectable_label(name == *n, *n).clicked() {
                                 let c = *c;

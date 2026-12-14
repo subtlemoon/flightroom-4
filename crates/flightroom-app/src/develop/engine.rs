@@ -112,6 +112,9 @@ pub struct Opened {
     pub psd: Option<(Vec<serde_json::Value>, Vec<String>, bool)>,
     /// One of Retouch's documents (saved into as it's worked on).
     pub document: bool,
+    /// The camera's model and the shot ("ISO 100  50mm  f/4  1/250"), as 3.x's panel shows them.
+    pub model: Option<String>,
+    pub shot: String,
 }
 
 pub enum Done {
@@ -737,7 +740,28 @@ fn open_photo(
         problem,
         psd,
         document: super::psdsave::is_document(&path.to_string_lossy()),
+        model: None,
+        shot: String::new(),
     };
+    let mut opened = opened;
+    if let Ok(f) = flightroom_core::photolib::FileSource::open(path) {
+        let m = flightroom_core::photolib::read_photo_info(&f, &flightroom_core::photolib::ext_of(&path.to_string_lossy()));
+        opened.model = m.model.clone();
+        let mut v = Vec::new();
+        if let Some(i) = m.iso {
+            v.push(format!("ISO {}", i.round()));
+        }
+        if let Some(fl) = m.focal_length {
+            v.push(format!("{}mm", fl.round()));
+        }
+        if let Some(n) = m.f_number {
+            v.push(format!("f/{}", (n * 10.0).round() / 10.0));
+        }
+        if let Some(t) = m.exposure.filter(|t| *t > 0.0) {
+            v.push(if t >= 1.0 { format!("{}s", (t * 10.0).round() / 10.0) } else { format!("1/{}", (1.0 / t).round()) });
+        }
+        opened.shot = v.join("  ");
+    }
     Ok((p, opened))
 }
 

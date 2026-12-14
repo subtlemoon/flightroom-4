@@ -837,7 +837,7 @@ impl Develop {
                 }
             });
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.checkbox(&mut self.mk.overlay, "Show overlay (O)");
+                crate::widgets::check(ui, &mut self.mk.overlay, "Show overlay (O)");
             });
         });
     }
@@ -943,7 +943,7 @@ impl Develop {
                         return;
                     }
                     let mut on = p.on.contains(name);
-                    if ui.checkbox(&mut on, label).changed() {
+                    if crate::widgets::check(ui, &mut on, label).changed() {
                         if on {
                             p.on.insert(name.to_string());
                         } else {
@@ -976,7 +976,7 @@ impl Develop {
                     .cloned()
                     .collect();
                 if p.target.is_none() && chosen.len() > 1 {
-                    ui.checkbox(&mut p.separate, "Make a separate mask for each");
+                    crate::widgets::check(ui, &mut p.separate, "Make a separate mask for each");
                 }
                 ui.add_space(4.0);
                 let label = match &p.target {
@@ -1242,7 +1242,7 @@ impl Develop {
                 });
                 ui.horizontal(|ui| {
                     ui.label(widgets::dim("Effect"));
-                    egui::ComboBox::from_id_salt("mask-preset").width(190.0).selected_text(preset.map_or("Custom", |p| p.0)).show_ui(ui, |ui| {
+                    crate::widgets::Dd::from_id_salt("mask-preset").width(190.0).selected_text(preset.map_or("Custom", |p| p.0)).show_ui(ui, |ui| {
                         for (name, a) in PRESETS {
                             if ui.selectable_label(preset.is_some_and(|p| p.0 == name), name).clicked() {
                                 let adj: serde_json::Map<String, Value> = a.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
@@ -1256,7 +1256,7 @@ impl Develop {
                     self.edit_mask(&id, move |m| m["amount"] = json!(c.value), c.done);
                 }
                 let mut inv = m["invert"].as_bool().unwrap_or(false);
-                if ui.checkbox(&mut inv, "Invert").changed() {
+                if crate::widgets::check(ui, &mut inv, "Invert").changed() {
                     self.edit_mask(&id, move |m| m["invert"] = json!(inv), true);
                 }
                 // The selected part's own settings.
@@ -1291,7 +1291,7 @@ impl Develop {
                                 set_part(self, "angle", json!(c.value), c.done);
                             }
                             let mut pin = p["invert"].as_bool().unwrap_or(false);
-                            if ui.checkbox(&mut pin, "Outside instead of inside").changed() {
+                            if crate::widgets::check(ui, &mut pin, "Outside instead of inside").changed() {
                                 set_part(self, "invert", json!(pin), true);
                             }
                             ui.label(widgets::faint("Drag the centre dot to move it and the edge dots to size it."));

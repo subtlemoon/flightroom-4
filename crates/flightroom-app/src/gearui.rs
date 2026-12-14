@@ -47,7 +47,7 @@ impl Filter {
             let mut brands: Vec<&str> = items.iter().filter_map(|g| g["brand"].as_str()).collect();
             brands.sort_unstable_by_key(|b| b.to_lowercase());
             brands.dedup();
-            egui::ComboBox::from_id_salt(("gear-brand", id))
+            crate::widgets::Dd::from_id_salt(("gear-brand", id))
                 .width(150.0)
                 .selected_text(if self.brand.is_empty() { "All brands" } else { &self.brand })
                 .show_ui(ui, |ui| {
@@ -91,6 +91,7 @@ pub struct GearUi {
     refresh: std::sync::mpsc::Sender<()>,
     status: String,
     checking: bool,
+    fetched_at: Option<std::time::Instant>,
     pub toast: Option<String>,
 }
 
@@ -146,6 +147,7 @@ impl GearUi {
             refresh,
             status: String::new(),
             checking: auto,
+            fetched_at: None,
             toast: None,
         }
     }
@@ -153,6 +155,7 @@ impl GearUi {
     fn take_fetched(&mut self) {
         while let Ok((c, n)) = self.fetched.try_recv() {
             self.checking = false;
+            self.fetched_at = Some(std::time::Instant::now());
             self.status = if c.is_some() { "Gear list is up to date".into() } else { "Couldn't reach GitHub; using the saved gear list".into() };
             if let Some(c) = c {
                 self.g.set_catalog(c);
@@ -172,34 +175,17 @@ impl GearUi {
         self.page = p;
     }
 
-    /// The sidebar's Gear and Groups sections.
-    pub fn nav(&mut self, ui: &mut Ui, here: bool) -> bool {
+    /// The sidebar's Gear section (3.x App.jsx): My Gear with its count, Catalog, News ("New" until read).
+    pub fn nav_gear(&mut self, ui: &mut Ui, here: bool, rail: bool) -> bool {
         let mut chosen = None;
         let owned = self.g.owned().len().to_string();
         for (icon, label, p, extra) in [
             ("bag", "My Gear", Page::Mine, Some(owned.as_str())),
             ("grid", "Catalog", Page::Catalog, None),
-            ("news", "News", Page::News, self.g.news_new().then_some("New")),
+            ("news", "News", Page::News, (self.g.news_new() && !(here && self.page == Page::News)).then_some("New")),
         ] {
-            if widgets::nav_item(ui, icon, label, here && self.page == p, true, extra).clicked() {
+            if widgets::nav_item_ex(ui, widgets::NavIcon::Icon(icon), label, here && self.page == p, true, extra, rail).clicked() {
                 chosen = Some(p);
-            }
-        }
-        ui.horizontal(|ui| {
-            widgets::section_label(ui, "Groups");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, "plus", "New group").clicked() {
-                    self.dlg = Some(Dlg::NewGroup(String::new()));
-                    chosen = chosen.clone().or(Some(self.page.clone()));
-                }
-            });
-        });
-        let groups: Vec<(String, String, usize)> = self.g.groups().iter().map(|g| (s(g, "id").to_string(), s(g, "name").to_string(), g["presets"].as_array().map_or(0, Vec::len))).collect();
-        for (id, name, n) in groups {
-            let on = here && matches!(&self.page, Page::Group(x) | Page::Kit(x, _) if *x == id);
-            let count = n.to_string();
-            if widgets::nav_item(ui, "layers", &name, on, true, Some(&count)).clicked() {
-                chosen = Some(Page::Group(id));
             }
         }
         if let Some(p) = chosen {
@@ -207,6 +193,80 @@ impl GearUi {
             return true;
         }
         false
+    }
+
+    /// The groups, each with its colour dot and its number of kits; right-click to open, add or delete one.
+    pub fn nav_groups(&mut self, ui: &mut Ui, here: bool, rail: bool) -> bool {
+        let mut chosen = None;
+        let groups: Vec<(String, String, usize, Color32)> = self.g.groups().iter().map(|g| (s(g, "id").to_string(), s(g, "name").to_string(), g["presets"].as_array().map_or(0, Vec::len), hex(s(g, "color")))).collect();
+        for (id, name, n, color) in groups {
+            let on = here && matches!(&self.page, Page::Group(x) | Page::Kit(x, _) if *x == id);
+            let count = n.to_string();
+            let r = widgets::nav_item_ex(ui, widgets::NavIcon::Dot(color), &name, on, true, Some(&count), rail);
+            if r.clicked() {
+                chosen = Some(Page::Group(id.clone()));
+            }
+            widgets::context_menu(&r, |ui| {
+                widgets::menu_head(ui, &name);
+                if widgets::Item::new("Open").icon("grid").show(ui) {
+                    chosen = Some(Page::Group(id.clone()));
+                }
+                if widgets::Item::new("New group…").icon("plus").show(ui) {
+                    self.dlg = Some(Dlg::NewGroup(String::new()));
+                }
+                widgets::menu_sep(ui);
+                if widgets::Item::new("Delete group…").icon("trash").danger().show(ui) {
+                    self.dlg = Some(Dlg::DeleteGroup(id.clone()));
+                }
+            });
+        }
+        if let Some(p) = chosen {
+            self.go(p);
+            return true;
+        }
+        false
+    }
+
+    /// Asks for a new group's name (the sidebar's + beside Groups).
+    pub fn new_group(&mut self) {
+        self.dlg = Some(Dlg::NewGroup(String::new()));
+    }
+
+    /// The sidebar's "Refresh gear list" (3.x RefreshButton): how many items, and when the list was last checked.
+    pub fn refresh_item(&mut self, ui: &mut Ui) {
+        self.take_fetched();
+        let sub = if self.checking {
+            "Checking GitHub…".to_string()
+        } else if self.status.starts_with("Couldn't") {
+            "Offline: using saved list".to_string()
+        } else {
+            let ago = self.fetched_at.map_or("not checked yet".to_string(), |t| {
+                let m = t.elapsed().as_secs() / 60;
+                if m < 1 { "updated just now".into() } else if m < 60 { format!("updated {m} min ago") } else { format!("updated {} h ago", m / 60) }
+            });
+            format!("{} items · {ago}", self.g.all.len())
+        };
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 52.0), if self.checking { Sense::hover() } else { Sense::click() });
+        if resp.hovered() && !self.checking {
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(R2), widgets::PANEL2);
+        }
+        let c = if resp.hovered() { TEXT } else { TEXT2 };
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 19.0, rect.top() + 19.0), egui::vec2(18.0, 18.0));
+        if self.checking {
+            let t = ui.input(|i| i.time) as f32;
+            let img = crate::theme::icon("refresh", 18.0, c).rotate(t * std::f32::consts::TAU, egui::vec2(0.5, 0.5));
+            img.paint_at(ui, icon_rect);
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        } else {
+            crate::theme::icon("refresh", 18.0, c).paint_at(ui, icon_rect);
+        }
+        ui.painter().text(egui::pos2(rect.left() + 38.0, rect.top() + 17.0), egui::Align2::LEFT_CENTER, "Refresh gear list", egui::FontId::proportional(14.0), c);
+        let err = self.status.starts_with("Couldn't");
+        ui.painter().text(egui::pos2(rect.left() + 38.0, rect.top() + 36.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(12.0), if err { WARN } else { MUTED });
+        if resp.clicked() {
+            self.checking = true;
+            let _ = self.refresh.send(());
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -880,7 +940,7 @@ impl GearUi {
             let mut changed = false;
             for (id, name, _) in compat::EDITING_APPS {
                 let mut on = apps.iter().any(|a| a == id);
-                if ui.checkbox(&mut on, name).changed() {
+                if crate::widgets::check(ui, &mut on, name).changed() {
                     changed = true;
                     if on {
                         apps.push(id.into());
@@ -903,7 +963,7 @@ impl GearUi {
         let pool: Vec<&Value> = self.g.all.iter().filter(|g| !p.mine_only || self.g.is_owned(s(g, "id"))).collect();
         egui::Window::new("Add gear to the kit").open(&mut open).collapsible(false).resizable(true).default_size([620.0, 560.0]).default_pos(ctx.content_rect().center() - egui::vec2(310.0, 280.0)).show(ctx, |ui| {
             p.f.bar(ui, &pool, "picker");
-            ui.checkbox(&mut p.mine_only, "Only show My Gear");
+            crate::widgets::check(ui, &mut p.mine_only, "Only show My Gear");
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 let list: Vec<&&Value> = pool.iter().filter(|g| p.f.keep(g)).collect();
@@ -954,7 +1014,7 @@ impl GearUi {
                 if *new {
                     ui.label(widgets::dim("Type"));
                     let mut t = s(g, "type").to_string();
-                    egui::ComboBox::from_id_salt("gf-type").selected_text(match t.as_str() { "lens" => "Lens", "accessory" => "Accessory", _ => "Camera body" }).show_ui(ui, |ui| {
+                    crate::widgets::Dd::from_id_salt("gf-type").selected_text(match t.as_str() { "lens" => "Lens", "accessory" => "Accessory", _ => "Camera body" }).show_ui(ui, |ui| {
                         ui.selectable_value(&mut t, "body".into(), "Camera body");
                         ui.selectable_value(&mut t, "lens".into(), "Lens");
                         ui.selectable_value(&mut t, "accessory".into(), "Accessory");
@@ -1019,7 +1079,7 @@ impl GearUi {
                                 ui.label(widgets::dim("Autofocus"));
                                 let mut af = if s(g, "af").is_empty() { "good".to_string() } else { s(g, "af").to_string() };
                                 let afs = [("full", "Full autofocus"), ("good", "Autofocus works"), ("limited", "Limited / unreliable"), ("mf", "Manual focus only")];
-                                egui::ComboBox::from_id_salt("gf-af").selected_text(afs.iter().find(|x| x.0 == af).map_or("", |x| x.1)).show_ui(ui, |ui| {
+                                crate::widgets::Dd::from_id_salt("gf-af").selected_text(afs.iter().find(|x| x.0 == af).map_or("", |x| x.1)).show_ui(ui, |ui| {
                                     for (k, l) in afs {
                                         ui.selectable_value(&mut af, k.to_string(), l);
                                     }
@@ -1136,6 +1196,17 @@ impl GearUi {
             self.dlg = None;
         }
     }
+}
+
+/// A group's colour ("#8b7bff").
+pub fn hex(c: &str) -> Color32 {
+    let c = c.trim_start_matches('#');
+    let v = u32::from_str_radix(c, 16).unwrap_or(0x9a9a9a);
+    if c.len() == 3 {
+        let (r, g, b) = (((v >> 8) & 15) as u8 * 17, ((v >> 4) & 15) as u8 * 17, (v & 15) as u8 * 17);
+        return Color32::from_rgb(r, g, b);
+    }
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
 fn s<'a>(g: &'a Value, k: &str) -> &'a str {
@@ -1333,7 +1404,7 @@ fn list(ui: &mut Ui, g: &mut Value, k: &str, label: &str, hint: &str) {
 fn pick(ui: &mut Ui, g: &mut Value, k: &str, label: &str, opts: &[&str]) {
     ui.label(widgets::dim(label));
     let mut v = s(g, k).to_string();
-    egui::ComboBox::from_id_salt(("gf", k)).width(200.0).selected_text(v.clone()).show_ui(ui, |ui| {
+    crate::widgets::Dd::from_id_salt(("gf", k)).width(200.0).selected_text(v.clone()).show_ui(ui, |ui| {
         for o in opts {
             ui.selectable_value(&mut v, o.to_string(), *o);
         }
@@ -1347,7 +1418,7 @@ fn pick(ui: &mut Ui, g: &mut Value, k: &str, label: &str, opts: &[&str]) {
 fn flag(ui: &mut Ui, g: &mut Value, k: &str, label: &str) {
     ui.label("");
     let mut on = g[k].as_bool().unwrap_or(false);
-    if ui.checkbox(&mut on, label).changed() {
+    if crate::widgets::check(ui, &mut on, label).changed() {
         g[k] = json!(on);
     }
     ui.end_row();

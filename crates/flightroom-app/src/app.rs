@@ -68,6 +68,7 @@ enum Write {
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
+    Home,
     Library,
     Cull,
     Develop,
@@ -127,10 +128,28 @@ impl App {
             })
             .expect("writes thread");
         let cfg = Config::load();
-        let tab = match cfg.tab.as_str() {
+        // The page it opens on (3.x Settings > Start page).
+        let mut start_gear = None;
+        let tab = match cfg.start_page.as_str() {
             "cull" | "develop" => Tab::Cull,
-            "gear" => Tab::Gear,
-            _ => Tab::Library,
+            "library" => Tab::Library,
+            "mygear" => {
+                start_gear = Some(crate::gearui::Page::Mine);
+                Tab::Gear
+            }
+            "catalog" => {
+                start_gear = Some(crate::gearui::Page::Catalog);
+                Tab::Gear
+            }
+            "news" => {
+                start_gear = Some(crate::gearui::Page::News);
+                Tab::Gear
+            }
+            g if g.starts_with("group:") => {
+                start_gear = Some(crate::gearui::Page::Group(g[6..].to_string()));
+                Tab::Gear
+            }
+            _ => Tab::Home,
         };
         let mut sh = Shared {
             images: Images::new(photos.clone()),
@@ -164,7 +183,13 @@ impl App {
             library,
             cull,
             develop: Develop::new(ai),
-            gear: crate::gearui::GearUi::new(&cc.egui_ctx),
+            gear: {
+                let mut g = crate::gearui::GearUi::new(&cc.egui_ctx);
+                if let Some(p) = start_gear {
+                    g.go(p);
+                }
+                g
+            },
             ai_status: Default::default(),
             updates: {
                 let u = crate::updater::Updater::default();
@@ -175,74 +200,216 @@ impl App {
         }
     }
 
+    /// Develop and the Library show the sidebar as a slim strip of icons (3.x .app.rail).
+    fn rail(&self) -> bool {
+        matches!(self.tab, Tab::Develop | Tab::Library)
+    }
+
+    /// The sidebar (3.x App.jsx): Home; Gear; Photos; Groups; then the gear list's
+    /// refresh and Settings at the foot. 248 px, or a 56 px strip of icons in Develop and the Library.
     fn sidebar(&mut self, ui: &mut Ui) {
+        let rail = self.rail();
         egui::Panel::left("nav")
-            .exact_size(200.0)
+            .exact_size(if rail { 56.0 } else { 248.0 })
+            .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(BG2)
-                    .inner_margin(egui::Margin::symmetric(12, 16)),
+                    .inner_margin(if rail { egui::Margin::symmetric(8, 12) } else { egui::Margin::symmetric(12, 16) }),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new("Flightroom")
-                            .font(crate::theme::semibold(16.0))
-                            .color(TEXT),
-                    );
-                    ui.label(widgets::faint("4.0"));
-                });
-                widgets::section_label(ui, "Photos");
-                let go = |ui: &mut Ui, icon: &str, label: &str, t: Tab, this: &mut Self| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let r = ui.max_rect();
+                ui.painter().vline(r.right() + if rail { 7.5 } else { 11.5 }, egui::Rangef::new(r.top() - 20.0, r.bottom() + 20.0), Stroke::new(1.0, LINE));
+                let label = |ui: &mut Ui, text: &str, plus: Option<&mut bool>| {
+                    if rail {
+                        ui.add_space(8.0);
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                        ui.painter().hline(egui::Rangef::new(r.center().x - 12.0, r.center().x + 12.0), r.center().y, Stroke::new(1.0, LINE));
+                        ui.add_space(8.0);
+                        return;
+                    }
+                    ui.add_space(16.0);
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
+                    ui.painter().text(egui::pos2(r.left() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.0), MUTED);
+                    if let Some(p) = plus {
+                        let br = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), egui::vec2(20.0, 20.0));
+                        let resp = ui.interact(br, ui.scope_id().with(("nav-plus", text)), egui::Sense::click());
+                        widgets::paint_icon_btn(ui, br, &resp, "plus", false, 14.0, true);
+                        if resp.on_hover_text("New group").clicked() {
+                            *p = true;
+                        }
+                    }
+                    ui.add_space(4.0);
+                };
+                let go = |ui: &mut Ui, icon: &str, name: &str, t: Tab, this: &mut Self| {
                     // Retouch is Develop in another mode (with its own documents when no photo is open).
-                    let retouch = label == "Retouch";
-                    let on = t != Tab::Develop
-                        || retouch
-                        || this.develop.has_photo()
-                        || this.cull.has_photos();
+                    let retouch = name == "Retouch";
                     let here = this.tab == t && (t != Tab::Develop || this.develop.retouch_on() == retouch);
-                    let r = widgets::nav_item(ui, icon, label, here, on, None);
-                    if !on {
-                        r.on_hover_text(
-                            "Open a folder in Culling or pick a photo in the Library first (D)",
-                        );
-                    } else if r.clicked() {
+                    if widgets::nav_item_ex(ui, widgets::NavIcon::Icon(icon), name, here, true, None, rail).clicked() {
                         if t == Tab::Develop {
                             this.develop.set_retouch(retouch);
                         }
                         this.switch(t);
                     }
                 };
+                go(ui, "home", "Home", Tab::Home, self);
+                label(ui, "Gear", None);
+                let here = self.tab == Tab::Gear;
+                if self.gear.nav_gear(ui, here, rail) {
+                    self.switch(Tab::Gear);
+                }
+                label(ui, "Photos", None);
                 go(ui, "library", "Library", Tab::Library, self);
                 go(ui, "photo", "Culling", Tab::Cull, self);
                 go(ui, "develop", "Develop", Tab::Develop, self);
                 go(ui, "heal", "Retouch", Tab::Develop, self);
-                widgets::section_label(ui, "Gear");
-                let here = self.tab == Tab::Gear;
-                if self.gear.nav(ui, here) {
+                let mut add = false;
+                label(ui, "Groups", Some(&mut add));
+                if add {
+                    self.gear.new_group();
                     self.switch(Tab::Gear);
                 }
+                egui::ScrollArea::vertical().id_salt("nav-groups").max_height((ui.available_height() - if rail { 60.0 } else { 120.0 }).max(40.0)).show(ui, |ui| {
+                    if self.gear.nav_groups(ui, here, rail) {
+                        self.switch(Tab::Gear);
+                    }
+                });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(widgets::faint(format!(
-                        "Version {}",
-                        env!("CARGO_PKG_VERSION")
-                    )));
-                    ui.add_space(4.0);
-                    if widgets::nav_item(
-                        ui,
-                        "settings",
-                        "Settings",
-                        self.tab == Tab::Settings,
-                        true,
-                        None,
-                    )
-                    .clicked()
-                    {
+                    if widgets::nav_item_ex(ui, widgets::NavIcon::Icon("settings"), "Settings", self.tab == Tab::Settings, true, None, rail).clicked() {
                         self.switch(Tab::Settings);
+                    }
+                    if !rail {
+                        self.gear.refresh_item(ui);
+                        self.update_box(ui);
+                    }
+                    ui.add_space(12.0);
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, LINE));
+                });
+            });
+    }
+
+    /// 3.x UpdateReady: a box over the sidebar's foot once an update has downloaded.
+    fn update_box(&mut self, ui: &mut Ui) {
+        let st = self.updates.status();
+        if st.state != "ready" {
+            return;
+        }
+        egui::Frame::new().fill(widgets::PANEL2).stroke(Stroke::new(1.0, LINE)).corner_radius(R2).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Update ready").size(13.0).color(TEXT));
+                    ui.label(widgets::small(st.message.replace(" will install when you close Flightroom", "")));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::btn(ui, None, "Restart", widgets::Kind::Primary, true).clicked() && self.updates.install(true) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
             });
+        });
+        ui.add_space(4.0);
+    }
+
+    /// Flightroom's own title bar (3.x titlebar.jsx): the name, a strip to drag the
+    /// window by (double-click maximizes), and minimize / maximize / close.
+    fn titlebar(&mut self, ui: &mut Ui) {
+        egui::Panel::top("titlebar")
+            .exact_size(32.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BG2))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE));
+                let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                let drag = ui.interact(egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 138.0, rect.bottom())), ui.scope_id().with("drag"), egui::Sense::click_and_drag());
+                if drag.double_clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+                } else if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                ui.painter().text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::LEFT_CENTER, "Flightroom", egui::FontId::proportional(12.0), MUTED);
+                let mut x = rect.right() - 46.0 * 3.0;
+                for (i, tip) in [(0, "Minimize"), (1, if max { "Restore" } else { "Maximize" }), (2, "Close")] {
+                    let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(46.0, rect.height()));
+                    let resp = ui.interact(r, ui.scope_id().with(("tb", i)), egui::Sense::click()).on_hover_text(tip);
+                    let down = resp.is_pointer_button_down_on();
+                    if resp.hovered() {
+                        let fill = if i == 2 {
+                            if down { egui::Color32::from_rgb(0xa3, 0x26, 0x1a) } else { egui::Color32::from_rgb(0xc4, 0x2b, 0x1c) }
+                        } else if down {
+                            widgets::PANEL2
+                        } else {
+                            SEL
+                        };
+                        ui.painter().rect_filled(r, 0.0, fill);
+                    }
+                    let c = if resp.hovered() { if i == 2 { egui::Color32::WHITE } else { TEXT } } else { TEXT2 };
+                    let st = Stroke::new(1.0, c);
+                    let o = r.center() - egui::vec2(5.0, 5.0);
+                    let p = ui.painter();
+                    match i {
+                        0 => {
+                            p.hline(egui::Rangef::new(o.x, o.x + 10.0), o.y + 5.5, st);
+                        }
+                        1 if max => {
+                            p.rect_stroke(egui::Rect::from_min_size(o + egui::vec2(0.5, 2.5), egui::vec2(7.0, 7.0)), 0.0, st, egui::StrokeKind::Middle);
+                            p.line(vec![o + egui::vec2(2.5, 2.5), o + egui::vec2(2.5, 0.5), o + egui::vec2(9.5, 0.5), o + egui::vec2(9.5, 7.5), o + egui::vec2(7.5, 7.5)], st);
+                        }
+                        1 => {
+                            p.rect_stroke(egui::Rect::from_min_size(o + egui::vec2(0.5, 0.5), egui::vec2(9.0, 9.0)), 0.0, st, egui::StrokeKind::Middle);
+                        }
+                        _ => {
+                            p.line_segment([o + egui::vec2(0.5, 0.5), o + egui::vec2(9.5, 9.5)], st);
+                            p.line_segment([o + egui::vec2(9.5, 0.5), o + egui::vec2(0.5, 9.5)], st);
+                        }
+                    }
+                    if resp.clicked() {
+                        ui.ctx().send_viewport_cmd(match i {
+                            0 => egui::ViewportCommand::Minimized(true),
+                            1 => egui::ViewportCommand::Maximized(!max),
+                            _ => egui::ViewportCommand::Close,
+                        });
+                    }
+                    x += 46.0;
+                }
+            });
+    }
+
+    /// The window has no Windows frame, so its edges resize it (5 px in from each edge).
+    fn resize_edges(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+            return;
+        }
+        let r = ctx.content_rect();
+        let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        const E: f32 = 5.0;
+        let (l, rt, t, b) = (p.x - r.left() < E, r.right() - p.x < E, p.y - r.top() < E, r.bottom() - p.y < E);
+        use egui::viewport::ResizeDirection as D;
+        let dir = match (l, rt, t, b) {
+            (true, _, true, _) => Some(D::NorthWest),
+            (_, true, true, _) => Some(D::NorthEast),
+            (true, _, _, true) => Some(D::SouthWest),
+            (_, true, _, true) => Some(D::SouthEast),
+            (true, ..) => Some(D::West),
+            (_, true, ..) => Some(D::East),
+            (_, _, true, _) => Some(D::North),
+            (.., true) => Some(D::South),
+            _ => None,
+        };
+        let Some(d) = dir else { return };
+        ctx.set_cursor_icon(match d {
+            D::North | D::South => egui::CursorIcon::ResizeVertical,
+            D::East | D::West => egui::CursorIcon::ResizeHorizontal,
+            D::NorthWest | D::SouthEast => egui::CursorIcon::ResizeNwSe,
+            _ => egui::CursorIcon::ResizeNeSw,
+        });
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
     }
 
     fn switch(&mut self, t: Tab) {
@@ -264,6 +431,7 @@ impl App {
             Tab::Cull => "cull",
             Tab::Develop => "develop",
             Tab::Gear => "gear",
+            Tab::Home => "home",
             _ => "library",
         };
         if t == Tab::Settings {
@@ -272,6 +440,213 @@ impl App {
         if t != Tab::Settings {
             self.sh.cfg.tab = name.into();
             self.sh.cfg.save();
+        }
+    }
+
+    /// Lightroom's panel keys (3.x App.jsx): F7 the left panel, F8 the right, F6 the filmstrip,
+    /// Tab both side panels (shows both if either is hidden, else hides both) in the photo pages.
+    fn layout_keys(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command) {
+            return;
+        }
+        let photo_page = matches!(self.tab, Tab::Cull | Tab::Develop | Tab::Library);
+        let c = &mut self.sh.cfg;
+        let (f6, f7, f8, tab) = ctx.input(|i| (i.key_pressed(egui::Key::F6), i.key_pressed(egui::Key::F7), i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::Tab) && !i.modifiers.shift));
+        if !(f6 || f7 || f8 || (tab && photo_page)) {
+            return;
+        }
+        if f6 {
+            c.filmstrip = !c.filmstrip;
+        }
+        if f7 {
+            c.sidebar = !c.sidebar;
+        }
+        if f8 {
+            c.panel = !c.panel;
+        }
+        if tab && photo_page {
+            let show = !c.sidebar || !c.panel;
+            c.sidebar = show;
+            c.panel = show;
+        }
+        c.save();
+    }
+
+    /// Home (3.x home.jsx): today's date, then cards for Culling, your kit, the news and your groups.
+    fn home(&mut self, ui: &mut Ui) {
+        let mut go: Option<Tab> = None;
+        let mut open_folder: Option<String> = None;
+        let mut gear_page: Option<crate::gearui::Page> = None;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let full = ui.available_width();
+                let w = (full - 64.0).min(1440.0);
+                ui.add_space(32.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((full - w) / 2.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        let today = chrono::Local::now().format("%A, %B %-d").to_string();
+                        widgets::view_head(ui, "Home", &today);
+                        ui.add_space(24.0);
+                        let cols = (((w + 16.0) / (340.0 + 16.0)).floor() as usize).max(1);
+                        let cw = (w - 16.0 * (cols - 1) as f32) / cols as f32;
+                        let g = &self.gear.g;
+                        let mine: Vec<&serde_json::Value> = g.all.iter().filter(|x| g.is_owned(x["id"].as_str().unwrap_or(""))).collect();
+                        let name = |x: &serde_json::Value| format!("{} {}", x["brand"].as_str().unwrap_or(""), x["model"].as_str().unwrap_or(""));
+                        let bodies: Vec<String> = mine.iter().filter(|x| x["type"] == "body").map(|x| name(x)).collect();
+                        let lenses: Vec<String> = mine.iter().filter(|x| x["type"] == "lens").map(|x| name(x)).collect();
+                        let acc = mine.len() - bodies.len() - lenses.len();
+                        let month = g.news["months"].as_array().and_then(|m| m.iter().max_by_key(|x| x["id"].as_str().unwrap_or("").to_string())).cloned();
+                        let groups: Vec<(String, String, usize, egui::Color32)> = g.groups().iter().map(|x| (x["id"].as_str().unwrap_or("").into(), x["name"].as_str().unwrap_or("").into(), x["presets"].as_array().map_or(0, Vec::len), crate::gearui::hex(x["color"].as_str().unwrap_or("")))).collect();
+                        let recent = self.sh.cfg.recent.clone();
+                        let stats = self.sh.cfg.stats.clone();
+                        let folder_name = |f: &str| f.rsplit(['\\', '/']).next().unwrap_or(f).to_string();
+                        let mut cards: Vec<Box<dyn FnOnce(&mut Ui) + '_>> = Vec::new();
+                        let (go, open_folder, gear_page) = (std::cell::RefCell::new(&mut go), std::cell::RefCell::new(&mut open_folder), std::cell::RefCell::new(&mut gear_page));
+                        let (go, open_folder, gear_page) = (&go, &open_folder, &gear_page);
+                        let head = |ui: &mut Ui, icon: &str, t: &str| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.add(crate::theme::icon(icon, 16.0, MUTED));
+                                ui.label(egui::RichText::new(t).size(13.0).color(MUTED));
+                            });
+                            ui.add_space(8.0);
+                        };
+                        let big = |ui: &mut Ui, t: &str| {
+                            ui.label(egui::RichText::new(t).size(20.0).color(TEXT));
+                        };
+                        let list_item = |ui: &mut Ui, dot: Option<egui::Color32>, text: &str, right: &str, click: bool| -> bool {
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if click { 32.0 } else { 28.0 }), if click { egui::Sense::click() } else { egui::Sense::hover() });
+                            let r = r.expand2(egui::vec2(10.0, 0.0));
+                            if click && resp.hovered() {
+                                ui.painter().rect_filled(r, R2, widgets::PANEL2);
+                            }
+                            let c = if click && resp.hovered() { TEXT } else { TEXT2 };
+                            let mut x = r.left() + 10.0;
+                            if let Some(d) = dot {
+                                ui.painter().circle_filled(egui::pos2(x + 4.0, r.center().y), 4.0, d);
+                                x += 18.0;
+                            }
+                            ui.painter().text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), c);
+                            ui.painter().text(egui::pos2(r.right() - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, right, egui::FontId::monospace(12.0), MUTED);
+                            resp.clicked()
+                        };
+                        cards.push(Box::new(move |ui: &mut Ui| {
+                            head(ui, "photo", "Culling");
+                            if let Some(last) = recent.first() {
+                                big(ui, &folder_name(last));
+                                let st = stats.get(last);
+                                ui.label(widgets::small(st.map_or("Opened last".into(), |s| format!("{} photos · {} rated", s.photos, s.rated))));
+                                if let Some(s) = st.filter(|s| s.photos > 0) {
+                                    ui.add_space(8.0);
+                                    widgets::bar(ui, s.rated as f32 / s.photos as f32, ui.available_width());
+                                    ui.add_space(4.0);
+                                }
+                                if recent.len() > 1 {
+                                    ui.add_space(8.0);
+                                    for f in recent.iter().skip(1).take(3) {
+                                        let right = stats.get(f).map_or(String::new(), |s| format!("{}/{}", s.rated, s.photos));
+                                        if list_item(ui, None, &folder_name(f), &right, true) {
+                                            **open_folder.borrow_mut() = Some(f.clone());
+                                        }
+                                    }
+                                }
+                                ui.add_space(16.0);
+                                ui.horizontal(|ui| {
+                                    if widgets::primary(ui, "Continue culling").clicked() {
+                                        **open_folder.borrow_mut() = Some(last.clone());
+                                    }
+                                    if widgets::button(ui, "All folders").clicked() {
+                                        **go.borrow_mut() = Some(Tab::Cull);
+                                    }
+                                });
+                            } else {
+                                ui.label(widgets::dim("Open a folder from a shoot to rate photos with the number keys."));
+                                ui.add_space(16.0);
+                                if widgets::primary(ui, "Start culling").clicked() {
+                                    **go.borrow_mut() = Some(Tab::Cull);
+                                }
+                            }
+                        }));
+                        cards.push(Box::new(move |ui: &mut Ui| {
+                            head(ui, "bag", "My kit");
+                            big(ui, &if bodies.is_empty() { "No camera yet".to_string() } else { bodies.join(", ") });
+                            ui.label(widgets::small(format!("{} lenses · {acc} accessories", lenses.len())));
+                            ui.add_space(8.0);
+                            for l in lenses.iter().take(4) {
+                                list_item(ui, None, l, "", false);
+                            }
+                            ui.add_space(16.0);
+                            if widgets::button(ui, "Open My Gear").clicked() {
+                                **gear_page.borrow_mut() = Some(crate::gearui::Page::Mine);
+                            }
+                        }));
+                        if let Some(m) = month {
+                            cards.push(Box::new(move |ui: &mut Ui| {
+                                head(ui, "news", &format!("News · {}", m["title"].as_str().unwrap_or("")));
+                                if let Some(t) = m["forYou"].as_str() {
+                                    ui.label(egui::RichText::new(t).color(TEXT2));
+                                }
+                                ui.label(widgets::small(format!("{} announcements", m["items"].as_array().map_or(0, Vec::len))));
+                                ui.add_space(16.0);
+                                if widgets::button(ui, "Read the news").clicked() {
+                                    **gear_page.borrow_mut() = Some(crate::gearui::Page::News);
+                                }
+                            }));
+                        }
+                        cards.push(Box::new(move |ui: &mut Ui| {
+                            head(ui, "grid", "Groups");
+                            for (id, n, k, c) in &groups {
+                                if list_item(ui, Some(*c), n, &format!("{k} preset{}", if *k == 1 { "" } else { "s" }), true) {
+                                    **gear_page.borrow_mut() = Some(crate::gearui::Page::Group(id.clone()));
+                                }
+                            }
+                        }));
+                        let rows = cards.len().div_ceil(cols);
+                        let mut it = cards.into_iter();
+                        for row in 0..rows {
+                            let hid = ui.scope_id().with(("home-row", row));
+                            let min_h: f32 = ui.ctx().data(|d| d.get_temp(hid)).unwrap_or(0.0);
+                            let mut tallest = 0.0f32;
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 16.0;
+                                for _ in 0..cols {
+                                    let Some(card) = it.next() else { break };
+                                    let r = egui::Frame::new().fill(widgets::PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(R3).inner_margin(20).show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(cw - 42.0);
+                                            ui.set_min_height(min_h);
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            card(ui);
+                                        });
+                                    });
+                                    tallest = tallest.max(r.response.rect.height() - 40.0);
+                                }
+                            });
+                            if (tallest - min_h).abs() > 0.5 {
+                                ui.ctx().data_mut(|d| d.insert_temp(hid, tallest));
+                                ui.ctx().request_repaint();
+                            }
+                            ui.add_space(16.0);
+                        }
+                        ui.label(widgets::small("Choose the page Flightroom opens on in Settings"));
+                        ui.add_space(64.0);
+                    });
+                });
+            });
+        });
+        if let Some(f) = open_folder {
+            self.switch(Tab::Cull);
+            self.cull.open(&mut self.sh, &f, None);
+        } else if let Some(t) = go {
+            if t == Tab::Cull {
+                self.cull.close_folder(&mut self.sh);
+            }
+            self.switch(t);
+        } else if let Some(p) = gear_page {
+            self.gear.go(p);
+            self.switch(Tab::Gear);
         }
     }
 
@@ -332,7 +707,7 @@ impl App {
             ));
         }
         ui.add_space(6.0);
-        if ui.checkbox(&mut self.sh.cfg.ai_notify, "Tell me when an AI job finishes while Flightroom is in the background").changed() {
+        if crate::widgets::check(ui, &mut self.sh.cfg.ai_notify, "Tell me when an AI job finishes while Flightroom is in the background").changed() {
             self.sh.cfg.save();
         }
         ui.add_space(4.0);
@@ -371,10 +746,10 @@ impl App {
             ui.label(egui::RichText::new("Settings").font(crate::theme::semibold(24.0)).color(TEXT));
             ui.add_space(20.0);
             card(ui, "Culling", |ui| {
-                if ui.checkbox(&mut self.sh.cfg.auto_advance, "Go to the next photo after rating").changed() {
+                if crate::widgets::check(ui, &mut self.sh.cfg.auto_advance, "Go to the next photo after rating").changed() {
                     self.sh.cfg.save();
                 }
-                if ui.checkbox(&mut self.sh.cfg.subfolders, "Include subfolders when opening a folder").changed() {
+                if crate::widgets::check(ui, &mut self.sh.cfg.subfolders, "Include subfolders when opening a folder").changed() {
                     self.sh.cfg.save();
                 }
                 ui.add_space(4.0);
@@ -449,14 +824,24 @@ impl eframe::App for App {
         while let Ok(e) = self.sh.failed.try_recv() {
             self.sh.say(e);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::F7)) {
-            self.sh.cfg.sidebar = !self.sh.cfg.sidebar;
-            self.sh.cfg.save();
-        }
-        if self.sh.cfg.sidebar {
+        self.layout_keys(&ctx);
+        self.titlebar(ui);
+        self.resize_edges(&ctx);
+        let rail = self.rail();
+        if rail || self.sh.cfg.sidebar {
             self.sidebar(ui);
         }
+        if !rail {
+            // The sidebar's handle (3.x PanelHandle side="left"), halfway down its edge.
+            let r = ui.available_rect_before_wrap();
+            let open = self.sh.cfg.sidebar;
+            if widgets::panel_handle(ui, widgets::Side::Left, open, r.left(), r.y_range(), if open { "Hide sidebar (F7)" } else { "Show sidebar (F7)" }) {
+                self.sh.cfg.sidebar = !open;
+                self.sh.cfg.save();
+            }
+        }
         match self.tab {
+            Tab::Home => self.home(ui),
             Tab::Library => {
                 if let Some(a) = self.library.ui(ui, &mut self.sh) {
                     self.sh.pending = Some(a);
@@ -689,6 +1074,78 @@ mod shots {
         h.state_mut().switch(Tab::Settings);
         check(&mut h, "settings");
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// The main pages at 3.x's rig size, to set beside 3.x's (FR4_HOME FR4_SHOOT = a folder of photos, FR4_SHOTS).
+    /// FR4_ONLY=develop,cull... takes only those.
+    #[test]
+    #[ignore]
+    fn audit_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let only = std::env::var("FR4_ONLY").ok();
+        let want = |n: &str| only.as_ref().is_none_or(|o| o.split(',').any(|x| n.starts_with(x)));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .with_accessibility_check(false)
+            .wgpu()
+            .build_eframe(|cc| App::new(cc));
+        let quick = |h: &mut egui_kittest::Harness<'_, App>| {
+            for _ in 0..12 {
+                h.step();
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        };
+        quick(&mut h);
+        if want("home") {
+            save(&mut h, "home");
+        }
+        if want("settings") {
+            h.state_mut().switch(Tab::Settings);
+            quick(&mut h);
+            save(&mut h, "settings");
+        }
+        if want("gear") {
+            h.state_mut().gear.go(crate::gearui::Page::Mine);
+            h.state_mut().switch(Tab::Gear);
+            quick(&mut h);
+            save(&mut h, "gear");
+        }
+        if want("library") {
+            h.state_mut().switch(Tab::Library);
+            settle(&mut h);
+            save(&mut h, "library");
+        }
+        {
+            let app = h.state_mut();
+            app.switch(Tab::Cull);
+            app.cull.open(&mut app.sh, &shoot, None);
+        }
+        if want("cull") {
+            settle(&mut h);
+            save(&mut h, "cull");
+        }
+        if want("develop") || want("retouch") {
+            h.key_press(egui::Key::ArrowRight);
+            h.key_press(egui::Key::D);
+            for _ in 0..5 {
+                settle(&mut h);
+            }
+            save(&mut h, "develop");
+            if want("develop-scroll") {
+                h.event(egui::Event::PointerMoved(egui::pos2(1450.0, 700.0)));
+                for _ in 0..8 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -80.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
+                quick(&mut h);
+                save(&mut h, "develop-scroll");
+            }
+            if want("retouch") {
+                h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+                settle(&mut h);
+                save(&mut h, "retouch");
+            }
+        }
     }
 
     #[test]

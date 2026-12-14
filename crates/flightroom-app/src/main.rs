@@ -23,7 +23,9 @@ fn main() -> eframe::Result {
             .with_title("Flightroom 4.0")
             .with_app_id(config::ID)
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([960.0, 600.0]),
+            .with_min_inner_size([960.0, 600.0])
+            // Flightroom draws its own title bar (as 3.x).
+            .with_decorations(false),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

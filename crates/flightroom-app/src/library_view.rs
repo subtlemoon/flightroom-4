@@ -151,9 +151,9 @@ impl Library {
             }
         }
         let mut action = None;
-        egui::Panel::left("lib-side").exact_size(220.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(12, 16)).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.side(ui, sh));
-        egui::Panel::top("lib-bar").exact_size(64.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(16, 0)).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.bar(ui, sh));
-        egui::Panel::bottom("lib-status").exact_size(28.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(16, 0)).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
+        egui::Panel::left("lib-side").exact_size(220.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(12, 16))).show(ui, |ui| self.side(ui, sh));
+        egui::Panel::top("lib-bar").exact_size(64.0).frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(16, 0))).show(ui, |ui| self.bar(ui, sh));
+        egui::Panel::bottom("lib-status").exact_size(28.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(16, 0))).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 let total = self.data.photos.len();
                 let mut s = format!("{} of {} photos", self.shown.len(), total);
@@ -170,7 +170,7 @@ impl Library {
             });
         });
         if self.selected.len() == 1 {
-            egui::Panel::right("lib-info").exact_size(280.0).frame(egui::Frame::new().fill(BG2).inner_margin(16).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| self.info(ui, sh));
+            egui::Panel::right("lib-info").exact_size(280.0).frame(egui::Frame::new().fill(BG2).inner_margin(16)).show(ui, |ui| self.info(ui, sh));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
             if let Some(a) = self.grid(ui, sh) {
@@ -279,7 +279,7 @@ impl Library {
             } else {
                 star_filters().into_iter().find(|(k, _)| *k == v.stars).map_or("Stars".into(), |(_, l)| l)
             };
-            egui::ComboBox::from_id_salt("lib-stars").selected_text(stars_label).width(100.0).show_ui(ui, |ui| {
+            crate::widgets::Dd::from_id_salt("lib-stars").selected_text(stars_label).width(100.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut v.stars, "all".into(), "Any stars");
                 ui.selectable_value(&mut v.stars, "rated".into(), "★ Rated");
                 ui.selectable_value(&mut v.stars, "unrated".into(), "Unrated");
@@ -295,7 +295,7 @@ impl Library {
                 "no" => "Not edited",
                 _ => "Edited or not",
             };
-            egui::ComboBox::from_id_salt("lib-edited").selected_text(edited).width(100.0).show_ui(ui, |ui| {
+            crate::widgets::Dd::from_id_salt("lib-edited").selected_text(edited).width(100.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut v.edited, String::new(), "Edited or not");
                 ui.selectable_value(&mut v.edited, "yes".into(), "Edited");
                 ui.selectable_value(&mut v.edited, "no".into(), "Not edited");
@@ -306,7 +306,7 @@ impl Library {
                 }
                 let v = &mut sh.cfg.library;
                 let sort = SORTS.iter().find(|(k, _)| *k == v.sort).map_or("Newest first", |(_, l)| l);
-                egui::ComboBox::from_id_salt("lib-sort").selected_text(sort).width(110.0).show_ui(ui, |ui| {
+                crate::widgets::Dd::from_id_salt("lib-sort").selected_text(sort).width(110.0).show_ui(ui, |ui| {
                     for (k, l) in SORTS {
                         ui.selectable_value(&mut v.sort, k.to_string(), *l);
                     }
@@ -611,7 +611,7 @@ fn facet_combo(ui: &mut Ui, id: &str, any: &str, value: &mut String, items: &[(S
     } else {
         value.clone()
     };
-    egui::ComboBox::from_id_salt(id).selected_text(shown).width(100.0).height(360.0).show_ui(ui, |ui| {
+    crate::widgets::Dd::from_id_salt(id).selected_text(shown).width(100.0).height(360.0).show_ui(ui, |ui| {
         ui.selectable_value(value, String::new(), any);
         for (k, n) in items {
             ui.selectable_value(value, k.clone(), format!("{}  ({n})", label(k)));

@@ -86,7 +86,14 @@ pub struct Config {
     pub zoom: u32,
     pub library: View,
     pub filmstrip: bool,
+    /// The left panel (F7): the sidebar, or Develop's masks panel.
     pub sidebar: bool,
+    /// Develop's right panel (F8).
+    pub panel: bool,
+    /// The page Flightroom opens on (3.x Settings > Start page): "home" | "cull" | "develop" | "library" | "mygear" | "catalog" | "news" | "group:<id>".
+    pub start_page: String,
+    /// Rating keys (3.x cull/keys.js): stars 1-5, then clear, then zoom.
+    pub keys: Vec<String>,
     /// AI grade's options: Subtle 0.6, Normal 1, Strong 1.4; grade the subject; look at the photo first.
     pub mood_strength: f64,
     pub mood_subject: bool,
@@ -98,6 +105,15 @@ pub struct Config {
     pub export_quality: u8,
     pub export_dest: String,
     pub export_replace: bool,
+    /// Develop: open sections (3.x flightroom-develop-panels), solo mode, and the Vectorscope (open, space, zoom).
+    pub dev_open: Vec<String>,
+    pub dev_solo: bool,
+    pub scope_open: bool,
+    pub scope_space: String,
+    pub scope_zoom: u32,
+    /// Develop's left panel: Presets and Overlay open.
+    pub presets_open: bool,
+    pub overlay_open: bool,
 }
 
 impl Default for Config {
@@ -114,6 +130,9 @@ impl Default for Config {
             library: View::default(),
             filmstrip: true,
             sidebar: true,
+            panel: true,
+            start_page: "home".into(),
+            keys: default_keys(),
             mood_strength: 1.0,
             mood_subject: true,
             mood_look: true,
@@ -122,8 +141,20 @@ impl Default for Config {
             export_quality: 92,
             export_dest: String::new(),
             export_replace: false,
+            dev_open: vec!["basic".into()],
+            dev_solo: false,
+            scope_open: true,
+            scope_space: "srgb".into(),
+            scope_zoom: 1,
+            presets_open: true,
+            overlay_open: false,
         }
     }
+}
+
+/// 3.x's default keys: 1-5 set stars, 0 clears, Space zooms.
+pub fn default_keys() -> Vec<String> {
+    ["1", "2", "3", "4", "5", "0", "Space"].iter().map(|s| s.to_string()).collect()
 }
 
 pub const ZOOM_LEVELS: [u32; 5] = [50, 100, 200, 300, 400];

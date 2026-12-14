@@ -159,7 +159,7 @@ fn blend_combo(ui: &mut Ui, id: &str, label: &str, cur: &str) -> Option<String> 
     let mut out = None;
     ui.horizontal(|ui| {
         ui.label(widgets::dim(label));
-        egui::ComboBox::from_id_salt(id).selected_text(rx::BLEND_MODES.iter().find(|b| b.0 == cur).map_or("Normal", |b| b.1)).show_ui(ui, |ui| {
+        crate::widgets::Dd::from_id_salt(id).selected_text(rx::BLEND_MODES.iter().find(|b| b.0 == cur).map_or("Normal", |b| b.1)).show_ui(ui, |ui| {
             for (k, n) in rx::BLEND_MODES.iter() {
                 if ui.selectable_label(cur == *k, *n).clicked() {
                     out = Some(k.to_string());
@@ -198,7 +198,7 @@ pub fn filter_params(ui: &mut Ui, f: &Value) -> Option<(&'static str, Value, boo
             }
             Bool(k, label) => {
                 let mut v = rx::truthy(f, k);
-                if ui.checkbox(&mut v, *label).changed() {
+                if crate::widgets::check(ui, &mut v, *label).changed() {
                     out = Some((*k, json!(v), true));
                 }
             }
@@ -427,7 +427,7 @@ impl Develop {
                     ui.horizontal(|ui| {
                         if *k != "blend" {
                             let mut on = l["style"][*k]["on"].as_bool().unwrap_or(false);
-                            if ui.checkbox(&mut on, "").changed() {
+                            if crate::widgets::check(ui, &mut on, "").changed() {
                                 self.set_fx(id, k, "on", json!(on), true);
                             }
                         }
@@ -517,7 +517,7 @@ impl Develop {
                         set(self, "style", json!(st), true);
                     }
                     let mut r = rx::truthy(&fx, "reverse");
-                    if ui.checkbox(&mut r, "Reverse").changed() {
+                    if crate::widgets::check(ui, &mut r, "Reverse").changed() {
                         set(self, "reverse", json!(r), true);
                     }
                 } else if let Some(v) = color_row(ui, "Colour", &fx["color"]) {
@@ -532,7 +532,7 @@ impl Develop {
                 }
                 if t == "satin" {
                     let mut v = fx["invert"].as_bool() != Some(false);
-                    if ui.checkbox(&mut v, "Invert").changed() {
+                    if crate::widgets::check(ui, &mut v, "Invert").changed() {
                         set(self, "invert", json!(v), true);
                     }
                 }

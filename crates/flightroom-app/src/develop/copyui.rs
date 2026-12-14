@@ -17,7 +17,7 @@ pub(super) struct Cp {
     /// Where a Shift+click range starts.
     pub anchor: Option<usize>,
     /// The copied settings and which groups they came from.
-    clip: Option<(Map<String, Value>, Vec<String>)>,
+    pub(super) clip: Option<(Map<String, Value>, Vec<String>)>,
     /// The groups last copied (the dialog starts with them).
     groups: Option<Vec<String>>,
     dlg: Option<Dlg>,
@@ -124,7 +124,7 @@ impl Develop {
                 egui::Grid::new("copy-groups").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
                     for (k, (id, label, _)) in copy::COPY_GROUPS.iter().enumerate() {
                         let mut on = d.groups.iter().any(|g| g == id);
-                        if ui.checkbox(&mut on, *label).changed() {
+                        if crate::widgets::check(ui, &mut on, *label).changed() {
                             if on {
                                 d.groups.push(id.to_string());
                             } else {
