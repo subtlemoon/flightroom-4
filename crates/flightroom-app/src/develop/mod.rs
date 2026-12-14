@@ -1532,6 +1532,7 @@ impl Develop {
         let n = vis.len();
         let cur_slot = vis.iter().position(|&i| i == cur).unwrap_or(0);
         ui.painter().hline(ui.max_rect().x_range(), ui.max_rect().top(), Stroke::new(1.0, LINE));
+        widgets::wheel_sideways(ui, ui.max_rect());
         let mut area = egui::ScrollArea::horizontal().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         if std::mem::take(&mut self.scroll_strip) {
             let w = ui.available_width();

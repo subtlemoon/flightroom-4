@@ -810,3 +810,17 @@ pub fn ellipsize(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) 
     job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     ui.painter().layout_job(job)
 }
+
+/// A sideways strip scrolls with the mouse wheel too (3.x filmstrip onWheel): over `rect`,
+/// an up/down wheel turns into left/right, for the horizontal ScrollArea drawn next.
+pub fn wheel_sideways(ui: &Ui, rect: egui::Rect) {
+    if !ui.rect_contains_pointer(rect) {
+        return;
+    }
+    ui.ctx().input_mut(|i| {
+        let d = i.smooth_scroll_delta;
+        if d.y.abs() > d.x.abs() {
+            i.smooth_scroll_delta = egui::vec2(d.y, 0.0);
+        }
+    });
+}

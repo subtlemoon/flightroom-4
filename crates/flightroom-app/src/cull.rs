@@ -1315,6 +1315,7 @@ impl Cull {
         let scroll_to = std::mem::take(&mut self.scroll_strip);
         let cur = self.cur;
         let mut clicked: Option<(usize, egui::Modifiers)> = None;
+        crate::widgets::wheel_sideways(ui, ui.max_rect());
         let mut area = egui::ScrollArea::horizontal().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
         if scroll_to {
             // Keeps the photo on screen near the middle.

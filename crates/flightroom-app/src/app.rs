@@ -1539,6 +1539,16 @@ mod shots {
         if want("cull") {
             settle(&mut h);
             save(&mut h, "cull");
+            if want("cull-wheel") {
+                // The wheel over the filmstrip scrolls it sideways.
+                h.event(egui::Event::PointerMoved(egui::pos2(700.0, 940.0)));
+                for _ in 0..6 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
+                settle(&mut h);
+                save(&mut h, "cull-wheel");
+            }
         }
         if want("develop") || want("retouch") || want("crop") {
             h.key_press(egui::Key::ArrowRight);
