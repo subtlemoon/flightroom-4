@@ -1065,12 +1065,16 @@ pub fn export_batch(items: Vec<ExportItem>, opts: ExportOpts, cancel: Arc<Atomic
                 break;
             }
             let name = it.photo.name.clone();
+            let id = it.photo.id.clone();
             send(ExportMsg::At { i, name: name.clone(), part: 0.0 });
             let r = export_one(&mut ren, gpu.max_tex, &it, &opts, &dirs, &cancel, &mut |part| {
                 let _ = tx.send(ExportMsg::At { i, name: name.clone(), part });
             });
             match r {
-                Ok(p) => saved.push(p),
+                Ok(p) => {
+                    crate::exported::set_exported(&[&id], true);
+                    saved.push(p)
+                }
                 Err(e) if e == "cancelled" => {}
                 Err(e) => failed.push(format!("{name}: {e}")),
             }

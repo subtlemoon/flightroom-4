@@ -407,6 +407,8 @@ impl Develop {
             if let Some(o) = &self.open {
                 if o.problem.is_none() {
                     sh.save_develop(o.sidecar.clone(), flightroom_engine::save::to_xmp(&o.s));
+                    // Edited: not as exported any more (3.x session.js edited).
+                    crate::exported::set_exported(&[&o.id], false);
                     if let Some(p) = self.list.iter_mut().find(|p| p.id == o.id) {
                         p.developed = true;
                     }
@@ -1023,7 +1025,11 @@ impl Develop {
             ui.vertical(|ui| {
                 ui.add_space(13.0);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(egui::RichText::new(title.unwrap_or_default()).font(theme::semibold(15.0)).color(TEXT));
+                let name = ui.label(egui::RichText::new(title.unwrap_or_default()).font(theme::semibold(15.0)).color(TEXT));
+                // 3.x ExportedTag beside the name.
+                if self.open.as_ref().is_some_and(|o| crate::exported::is_exported(&o.id)) {
+                    crate::exported::paint_pill(ui.painter(), name.rect.right() + 8.0, name.rect.center().y);
+                }
                 ui.label(egui::RichText::new(format!("{pos} of {}", vis.len())).size(12.0).color(MUTED));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1575,6 +1581,9 @@ impl Develop {
                     painter.add(mesh);
                     painter.text(egui::pos2(r.center().x, r.bottom() - 3.0), Align2::CENTER_BOTTOM, "★".repeat(n as usize), FontId::proportional(10.0), STAR);
                 }
+                if crate::exported::is_exported(&p.id) {
+                    crate::exported::paint_check(ui, r);
+                }
                 let border = if k == cur {
                     ACCENT
                 } else if is_picked {
@@ -1590,10 +1599,14 @@ impl Develop {
                     Stroke::new(2.0, border),
                     egui::StrokeKind::Inside,
                 );
-                let resp = resp.on_hover_text(match p.copy {
-                    Some(c) => format!("{}, virtual copy {c}", p.name),
-                    None => p.name.clone(),
-                });
+                let resp = resp.on_hover_text(format!(
+                    "{}{}",
+                    match p.copy {
+                        Some(c) => format!("{}, virtual copy {c}", p.name),
+                        None => p.name.clone(),
+                    },
+                    if crate::exported::is_exported(&p.id) { " (exported)" } else { "" }
+                ));
                 if resp.clicked() {
                     clicked = Some((k, ui.input(|i| i.modifiers)));
                 }

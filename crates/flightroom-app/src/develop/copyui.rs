@@ -90,6 +90,7 @@ impl Develop {
                 } else {
                     let p = &mut self.list[i];
                     sh.paste_develop(p.sidecar.clone(), part.clone());
+                    crate::exported::set_exported(&[&p.id], false);
                     p.developed = true;
                 }
                 n += 1;

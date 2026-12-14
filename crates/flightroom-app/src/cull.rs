@@ -1240,6 +1240,9 @@ impl Cull {
         } else {
             x += 4.0;
         }
+        if crate::exported::is_exported(&p.id) {
+            x += crate::exported::paint_pill(&painter, x - 4.0, y).max(0.0) + 8.0;
+        }
         if let Some(m) = self.meta.get(&p.id) {
             let info = shot_info(m);
             if !info.is_empty() {
@@ -1372,6 +1375,9 @@ impl Cull {
                         painter.rect_filled(tr, CornerRadius::same(4), egui::Color32::from_black_alpha(190));
                         painter.galley(tr.min + egui::vec2(4.0, 2.0), galley, TEXT);
                     }
+                }
+                if crate::exported::is_exported(&p.id) {
+                    crate::exported::paint_check(ui, r);
                 }
                 let border = if k == cur {
                     ACCENT
