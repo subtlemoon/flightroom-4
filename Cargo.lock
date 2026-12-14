@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "flightroom-app"
-version = "4.0.0-beta.1"
+version = "4.0.0-beta.2"
 dependencies = [
  "base64 0.22.1",
  "dirs",

@@ -43,6 +43,8 @@ pub struct Library {
     save_at: Option<Instant>,
     typed: String,
     scroll_to_focus: bool,
+    /// A folder to show once it's been read (just added, or opened in Culling).
+    show_after: Option<String>,
 }
 
 impl Library {
@@ -67,6 +69,7 @@ impl Library {
             save_at: None,
             typed: String::new(),
             scroll_to_focus: false,
+            show_after: None,
         };
         // Read again quietly: stars and keywords may have changed in Culling, 3.x or Lightroom.
         if !lib.data.folders.is_empty() {
@@ -94,6 +97,40 @@ impl Library {
         self.rx = Some(rx);
     }
 
+    /// Shows a folder (opened in Culling, or just added): its photos if it's in
+    /// the library already, or under a folder that is; otherwise it's added and
+    /// shown once it's been read.
+    pub fn show_folder(&mut self, sh: &mut Shared, folder: &str) {
+        let path = flightroom_core::library::clean(folder).to_string_lossy().to_string();
+        if self.knows(&path) {
+            if !matches!(&sh.cfg.library.source, Source::Folder(p) if same_folder(p, &path)) {
+                self.set_source(sh, Source::Folder(path));
+            }
+        } else if self.rx.is_none() {
+            self.show_after = Some(path.clone());
+            self.index(sh, vec![path], Some(sh.cfg.subfolders));
+        } else {
+            self.show_after = Some(path);
+        }
+    }
+
+    /// A library folder, or a subfolder of one read with its subfolders.
+    fn knows(&self, path: &str) -> bool {
+        let key = path.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        self.data.folders.iter().any(|f| {
+            let root = f.path.replace('\\', "/").trim_end_matches('/').to_lowercase();
+            key == root || (f.subfolders && key.starts_with(&format!("{root}/")))
+        })
+    }
+
+    /// Keeps reading on the other pages (a folder opened in Culling is added here).
+    pub fn poll(&mut self, ctx: &egui::Context, sh: &mut Shared) {
+        self.take_messages(sh);
+        if self.rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     fn take_messages(&mut self, sh: &mut Shared) {
         let Some(rx) = &self.rx else { return };
         while let Ok(m) = rx.try_recv() {
@@ -111,6 +148,13 @@ impl Library {
                             }
                         }
                         Err(e) => sh.say(format!("Couldn't read the folders: {e}")),
+                    }
+                    // Just added, or opened in Culling while the library was busy reading
+                    // (one that couldn't be read isn't asked for again).
+                    if let Some(f) = self.show_after.take() {
+                        if self.knows(&f) || !folders.iter().any(|x| same_folder(x, &f)) {
+                            self.show_folder(sh, &f);
+                        }
                     }
                     return;
                 }
@@ -203,6 +247,22 @@ impl Library {
                 if r.clicked() {
                     self.set_source(sh, Source::Folder(f.path.clone()));
                 }
+                // A subfolder opened in Culling shows under its folder.
+                if let Source::Folder(p) = &sh.cfg.library.source {
+                    let (k, root) = (p.replace('\\', "/").to_lowercase(), f.path.replace('\\', "/").to_lowercase());
+                    let own_root = folders.iter().any(|x| same_folder(&x.path, p));
+                    if f.subfolders && !own_root && k.starts_with(&format!("{}/", root.trim_end_matches('/'))) {
+                        let p = p.clone();
+                        ui.indent(("sub", &f.path), |ui| {
+                            let n = self.data.photos.iter().filter(|e| {
+                                let d = catalog::folder_of(&e.photo.id);
+                                d == k.trim_end_matches('/') || d.starts_with(&format!("{}/", k.trim_end_matches('/')))
+                            })
+                            .count();
+                            widgets::nav_item(ui, "folder", &base_name(&p), true, true, Some(&n.to_string())).on_hover_text(&p);
+                        });
+                    }
+                }
                 r.context_menu(|ui| {
                     if ui.button("Open in Culling").clicked() {
                         sh.pending = Some(Action::Cull { folder: f.path.clone(), id: String::new() });
@@ -226,14 +286,14 @@ impl Library {
             ui.add_space(4.0);
             if widgets::nav_item(ui, "plus", "Add folder…", false, self.rx.is_none(), None).clicked() {
                 if let Some(f) = crate::app::pick_folder() {
-                    self.index(sh, vec![f], Some(true));
+                    self.add_folder(sh, f);
                 }
             }
             if !cfg!(windows) {
                 let r = ui.add(egui::TextEdit::singleline(&mut self.typed).hint_text("Folder path").desired_width(f32::INFINITY));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.typed.is_empty() {
                     let f = std::mem::take(&mut self.typed);
-                    self.index(sh, vec![f], Some(true));
+                    self.add_folder(sh, f);
                 }
             }
             if !self.facets.keywords.is_empty() || matches!(sh.cfg.library.source, Source::Keyword(_)) {
@@ -251,6 +311,12 @@ impl Library {
                 ui.label(egui::RichText::new(e).color(WARN).size(12.0));
             }
         });
+    }
+
+    /// Adds a folder (with its subfolders) and shows it once it's read, so Culling opens it too.
+    pub fn add_folder(&mut self, sh: &mut Shared, f: String) {
+        self.show_after = Some(flightroom_core::library::clean(&f).to_string_lossy().to_string());
+        self.index(sh, vec![f], Some(true));
     }
 
     fn set_source(&mut self, sh: &mut Shared, s: Source) {
@@ -329,7 +395,7 @@ impl Library {
                 ui.add_space(16.0);
                 if widgets::primary(ui, "Add folder…").clicked() {
                     if let Some(f) = crate::app::pick_folder() {
-                        self.index(sh, vec![f], Some(true));
+                        self.add_folder(sh, f);
                     }
                 }
             });
@@ -621,4 +687,10 @@ fn facet_combo(ui: &mut Ui, id: &str, any: &str, value: &mut String, items: &[(S
 
 pub fn base_name(p: &str) -> String {
     Path::new(p).file_name().map_or(p.to_string(), |n| n.to_string_lossy().to_string())
+}
+
+/// The same folder, whatever the slashes or letter case (Windows paths).
+pub fn same_folder(a: &str, b: &str) -> bool {
+    let k = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    k(a) == k(b)
 }
