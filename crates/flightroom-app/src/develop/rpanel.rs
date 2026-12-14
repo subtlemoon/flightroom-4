@@ -32,7 +32,7 @@ pub(super) fn dd(salt: &str, text: impl Into<egui::WidgetText>) -> crate::widget
 
 /// A group's title (.dev-group-title): 12 px semibold, bright.
 fn group_title(ui: &mut Ui, title: &str) -> Rect {
-    ui.add_space(2.0);
+    ui.add_space(4.0);
     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover());
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::semibold(12.0), TEXT);
     r
@@ -173,7 +173,7 @@ impl Develop {
     /// The camera, and the shot at the right (.dev-shot).
     fn shot_line(&self, ui: &mut Ui) {
         let Some(o) = &self.open else { return };
-        let model = o.model.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| o.camera.trim().to_string());
+        let model = Some(o.camera.trim().to_string()).filter(|m| !m.is_empty()).or_else(|| o.model.clone()).unwrap_or_default();
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), Sense::hover());
         let p = ui.painter();
         let shot = p.layout_no_wrap(o.shot.clone(), FontId::proportional(12.0), MUTED);
@@ -264,7 +264,7 @@ impl Develop {
                 continue;
             }
             if !first {
-                ui.add_space(4.0);
+                ui.add_space(8.0);
             }
             first = false;
             if sec.groups.len() > 1 || g.title != sec.title {
@@ -317,15 +317,15 @@ impl Develop {
         });
         self.sliders(ui, &[panels::Sl { key: "temp", label: "Temp", step: 50.0, decimals: 0 }, panels::Sl { key: "tint", label: "Tint", step: 1.0, decimals: 0 }]);
         let sec = &SECTIONS[0];
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         group_title(ui, "Tone");
         if let Some(g) = sec.groups.iter().find(|g| g.title == "Tone") {
             self.sliders(ui, g.sliders);
         }
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         group_title(ui, "Tone mapping");
         dev_line(ui, "Mapper", |ui| {
-            dd("dev-tm", TONE_MAPPERS.iter().find(|(k, _)| *k == tm).map_or("None", |p| p.1))
+            dd("dev-tm", TONE_MAPPERS.iter().find(|(k, _)| *k == tm).map_or("Standard", |p| p.1))
                 .tip("Scene-referred tone mapping (darktable style)")
                 .show_ui(ui, |ui| {
                     for (k, l) in TONE_MAPPERS {
@@ -339,7 +339,7 @@ impl Develop {
         if let Some(g) = sec.groups.iter().find(|g| g.tm == Some(cur_tm.as_str())) {
             self.sliders(ui, g.sliders);
         }
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         group_title(ui, "Presence");
         if let Some(g) = sec.groups.iter().find(|g| g.title == "Presence") {
             self.sliders(ui, g.sliders);
@@ -436,7 +436,7 @@ impl Develop {
         });
         let others: Vec<&str> = sec.groups.iter().map(|g| g.title).filter(|t| *t != "Glow").collect();
         for g in sec.groups.iter().filter(|g| others.contains(&g.title)) {
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             group_title(ui, g.title);
             let list: Vec<&panels::Sl> = g.sliders.iter().filter(|s| !(vs == 3.0 && s.key == "vignetteHighlights")).collect();
             ui.scope(|ui| {
@@ -447,7 +447,7 @@ impl Develop {
             });
         }
         if let Some(g) = sec.groups.iter().find(|g| g.title == "Glow") {
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             group_title(ui, "Glow");
             if let Some((first, rest)) = g.sliders.split_first() {
                 self.slider_row(ui, first.key, first.label, first.step, first.decimals, true);
