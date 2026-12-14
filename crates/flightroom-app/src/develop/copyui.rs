@@ -255,45 +255,87 @@ impl Develop {
         }
     }
 
-    /// The Presets section: hover to see a preset on the photo, click to apply.
-    pub(super) fn presets_ui(&mut self, ui: &mut Ui) {
+    /// Presets (3.x PresetPanel): a toggle and +, then Yours / Flightroom / Glow.
+    /// Hover a preset to see it on the photo, click to apply, right-click for more.
+    pub(super) fn presets_block(&mut self, ui: &mut Ui, open: &mut bool, enabled: bool) {
+        let mut new = false;
+        ui.horizontal(|ui| {
+            ui.set_height(20.0);
+            super::masking::section_toggle(ui, "Presets", open);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled_ui(enabled, |ui| widgets::icon_btn(ui, "plus", "New preset from this photo", false, 20.0, 13.0)).inner.clicked() {
+                    new = true;
+                }
+            });
+        });
+        if new {
+            self.new_preset();
+        }
+        if !*open {
+            self.presets_closed();
+            return;
+        }
         let mine = self.cp.presets().clone();
         let mut hovered: Option<Preset> = None;
         let mut apply = None;
         let mut delete = None;
         let n = self.targets().len();
-        if n > 1 {
-            ui.label(widgets::faint(format!("Applies to the {n} picked photos.")));
-            ui.add_space(4.0);
-        }
-        for (head, list, own) in [("Yours", mine, true), ("Flightroom", copy::built_in(), false), ("Glow", copy::glow_built_in(), false)] {
-            if list.is_empty() {
-                continue;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if n > 1 {
+                ui.label(widgets::faint(format!("Applies to the {n} picked photos.")));
             }
-            ui.label(egui::RichText::new(head).size(11.0).color(MUTED));
-            for p in list {
-                ui.horizontal(|ui| {
-                    let w = ui.available_width() - if own { 28.0 } else { 0.0 };
-                    let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
-                    if r.hovered() {
-                        ui.painter().rect_filled(rect, egui::CornerRadius::same(4), RAISED);
+            egui::ScrollArea::vertical().id_salt("preset-list").max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (head, list, own) in [("Yours", mine, true), ("Flightroom", copy::built_in(), false), ("Glow", copy::glow_built_in(), false)] {
+                    if list.is_empty() {
+                        continue;
                     }
-                    ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &p.name, egui::FontId::proportional(13.0), if r.hovered() { TEXT } else { TEXT2 });
-                    let r = r.on_hover_text(copy::describe(&p.groups));
-                    if r.hovered() {
-                        hovered = Some(p.clone());
+                    let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+                    ui.painter().text(egui::pos2(hr.left() + 8.0, hr.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, head, egui::FontId::proportional(12.0), MUTED);
+                    for p in list {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+                        let hot = r.hovered() && enabled;
+                        if hot {
+                            ui.painter().rect_filled(rect, egui::CornerRadius::same(R), widgets::PANEL2);
+                        }
+                        ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &p.name, egui::FontId::proportional(13.0), if hot { TEXT } else { TEXT2 });
+                        let mut del_hit = false;
+                        if own && r.hovered() {
+                            let xr = egui::Rect::from_center_size(egui::pos2(rect.right() - 13.0, rect.center().y), egui::vec2(20.0, 20.0));
+                            let xresp = ui.interact(xr, ui.scope_id().with(("preset-x", &p.id)), egui::Sense::click());
+                            crate::theme::icon("x", 11.0, if xresp.hovered() { TEXT } else { MUTED }).paint_at(ui, egui::Rect::from_center_size(xr.center(), egui::vec2(11.0, 11.0)));
+                            if xresp.clicked() {
+                                delete = Some(p.id.clone());
+                                del_hit = true;
+                            }
+                        }
+                        widgets::context_menu(&r, |ui| {
+                            widgets::menu_head(ui, &p.name);
+                            if widgets::Item::new("Apply").icon("check").enabled(enabled).show(ui) {
+                                apply = Some(p.clone());
+                            }
+                            if widgets::Item::new("New preset from this photo…").icon("plus").enabled(enabled).show(ui) {
+                                new = true;
+                            }
+                            if own {
+                                widgets::menu_sep(ui);
+                                if widgets::Item::new("Delete preset").icon("trash").danger().show(ui) {
+                                    delete = Some(p.id.clone());
+                                }
+                            }
+                        });
+                        let r = r.on_hover_text(copy::describe(&p.groups));
+                        if r.hovered() && enabled {
+                            hovered = Some(p.clone());
+                        }
+                        if r.clicked() && enabled && !del_hit {
+                            apply = Some(p.clone());
+                        }
                     }
-                    if r.clicked() {
-                        apply = Some(p.clone());
-                    }
-                    if own && widgets::icon_button(ui, "x", "Delete preset").clicked() {
-                        delete = Some(p.id.clone());
-                    }
-                });
-            }
-            ui.add_space(4.0);
-        }
-        if widgets::button(ui, "New preset from this photo…").clicked() {
+                }
+            });
+        });
+        if new {
             self.new_preset();
         }
         let hid = hovered.as_ref().map(|p| p.id.clone());
@@ -327,7 +369,6 @@ impl Develop {
     pub(crate) fn test_copy(&mut self, step: u32) {
         match step {
             0 => {
-                self.sections.insert("presets");
                 self.open_copy();
             }
             _ => {

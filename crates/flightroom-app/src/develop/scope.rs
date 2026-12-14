@@ -179,6 +179,7 @@ impl Scope {
         self.gen += 1;
     }
 
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.px.clear();
         self.w = 0;

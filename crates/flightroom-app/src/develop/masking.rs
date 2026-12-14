@@ -18,6 +18,22 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
+const OVERLAY_STYLES: [&str; 5] = ["Color overlay", "Color and outline", "Outline only", "White on black", "Image on black"];
+const OVERLAY_COLORS: [[u8; 3]; 7] = [[0xff, 0x3b, 0x5c], [0xff, 0x9f, 0x1a], [0xff, 0xe1, 0x4d], [0x3d, 0xdc, 0x84], [0x3d, 0xb8, 0xff], [0x8b, 0x7b, 0xff], [0xff, 0xff, 0xff]];
+
+/// A chevron toggle with a 13 px title (3.x .preset-toggle). True when clicked.
+pub(super) fn section_toggle(ui: &mut Ui, title: &str, open: &mut bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(160.0), 20.0), Sense::click());
+    let c = if resp.hovered() { TEXT } else { TEXT };
+    crate::theme::icon(if *open { "chevD" } else { "chevR" }, 12.0, MUTED).paint_at(ui, Rect::from_center_size(egui::pos2(r.left() + 6.0, r.center().y), egui::vec2(12.0, 12.0)));
+    ui.painter().text(egui::pos2(r.left() + 18.0, r.center().y), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(13.0), c);
+    if resp.clicked() {
+        *open = !*open;
+        return true;
+    }
+    false
+}
+
 /// What each AI tool needs downloaded, and the task the models run.
 const AI_TYPES: [(&str, &str, &str, &str); 6] = [
     ("subject", "Subject", "subject", "subject"),
@@ -173,6 +189,12 @@ pub struct Masking {
     /// The selected mask and part (ids).
     pub sel: Option<(String, String)>,
     pub overlay: bool,
+    /// Outlines and pins on the photo (H), and the overlay's look (3.x OverlaySettings).
+    pub pins: bool,
+    pub ov_style: usize,
+    pub ov_color: [u8; 3],
+    pub ov_opacity: f64,
+    pub ov_line: f64,
     pub ai: Arc<Ai>,
     tx: Sender<AiMsg>,
     rx: Receiver<AiMsg>,
@@ -198,6 +220,11 @@ impl Masking {
             on: false,
             sel: None,
             overlay: true,
+            pins: true,
+            ov_style: 1,
+            ov_color: [0xff, 0x3b, 0x5c],
+            ov_opacity: 50.0,
+            ov_line: 2.0,
             ai,
             tx,
             rx,
@@ -443,7 +470,7 @@ impl Develop {
         self.mk.sel = Some((mask.to_string(), pid));
     }
 
-    fn tool(&mut self, t: &str, target: Option<(String, String)>) {
+    pub(super) fn tool(&mut self, t: &str, target: Option<(String, String)>) {
         let id = self.mk.new_id();
         match target {
             Some((mask, mode)) => {
@@ -789,56 +816,172 @@ impl Develop {
             .is_some_and(|ps| ps.iter().any(|p| p["type"] == "ai"));
         Some(MaskView {
             id: m["id"].as_str()?.to_string(),
-            color: [1.0, 59.0 / 255.0, 92.0 / 255.0],
-            opacity: 0.5,
-            style: 1.0,
-            line: 2.0,
+            color: self.mk.ov_color.map(|c| c as f64 / 255.0),
+            opacity: self.mk.ov_opacity / 100.0,
+            style: self.mk.ov_style as f64,
+            line: self.mk.ov_line,
             ai,
             point: false,
             no_overlay: false,
         })
     }
 
-    /// The mask panel (left side while masking).
-    pub(super) fn mask_panel(&mut self, ui: &mut Ui) {
+    /// Develop's left panel (3.x .dev-left MaskPanel): the mask preview, Presets,
+    /// the masks and their Create button, then the overlay settings.
+    pub(super) fn left_panel(&mut self, ui: &mut Ui, sh: &mut crate::app::Shared) {
         let enabled = self.open.as_ref().is_some_and(|o| o.problem.is_none());
         let n = self.masks().len();
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 12)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Masks").font(crate::theme::semibold(15.0)).color(TEXT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(widgets::faint(format!("{n} of {MAX_MASKS}")));
-                });
-            });
-            ui.add_space(8.0);
-            ui.add_enabled_ui(enabled && n < MAX_MASKS, |ui| {
-                let r = ui.menu_button("Create new mask", |ui| self.part_menu(ui, None));
-                if r.response.clicked() && self.mk.status.is_none() {
+        egui::ScrollArea::vertical().id_salt("dev-left").auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 20 }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 10.0;
+                self.mask_preview(ui);
+                let mut open = sh.cfg.presets_open;
+                self.presets_block(ui, &mut open, enabled);
+                if open != sh.cfg.presets_open {
+                    sh.cfg.presets_open = open;
+                    sh.cfg.save();
+                }
+                // Masks: head, Create new mask, the list.
+                let (h, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::hover());
+                ui.painter().text(h.left_center(), egui::Align2::LEFT_CENTER, "Masks", egui::FontId::proportional(13.0), TEXT);
+                ui.painter().text(h.right_center(), egui::Align2::RIGHT_CENTER, format!("{n} of {MAX_MASKS}"), egui::FontId::proportional(12.0), MUTED);
+                let r = ui.add_enabled_ui(enabled && n < MAX_MASKS, |ui| widgets::btn_full(ui, Some("plus"), "Create new mask", widgets::Kind::Normal, true)).inner;
+                if r.clicked() && self.mk.status.is_none() {
                     self.mk.refresh_status();
                 }
-            });
-            if let Some((what, at)) = &self.mk.busy {
-                ui.add_space(8.0);
-                let r = ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0));
-                    ui.label(widgets::dim(format!("Finding {}… {:.0} s", what.to_lowercase(), at.elapsed().as_secs_f32())));
+                egui::Popup::menu(&r).frame(widgets::menu_frame()).gap(4.0).width(r.rect.width()).show(|ui| {
+                    widgets::menu_style(ui);
+                    ui.set_min_width(r.rect.width() - 8.0);
+                    self.part_menu(ui, None);
                 });
-                ai_ring(ui, r.response.rect.expand(4.0), true);
-            }
-            self.picker(ui);
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
+                if let Some((what, at)) = &self.mk.busy {
+                    let r = ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.label(widgets::dim(format!("Finding {}… {:.0} s", what.to_lowercase(), at.elapsed().as_secs_f32())));
+                    });
+                    ai_ring(ui, r.response.rect.expand(4.0), true);
+                }
+                self.picker(ui);
                 let masks: Vec<Value> = self.masks().to_vec();
-                if masks.is_empty() {
-                    ui.label(widgets::faint("Change one part of the photo: an AI subject or sky, a linear or radial gradient, or a luminance range."));
+                if masks.is_empty() && self.open.is_some() {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let t = |s: &str| egui::RichText::new(s).size(12.0).color(MUTED);
+                            ui.label(t("Change one part of the photo: AI subject or sky, linear "));
+                            widgets::kbd(ui, "M");
+                            ui.label(t(", radial "));
+                            widgets::kbd(ui, "Shift+M");
+                            ui.label(t("."));
+                        });
+                    });
+                } else {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for m in &masks {
+                            self.mask_row(ui, m, enabled);
+                        }
+                    });
                 }
-                for m in &masks {
-                    self.mask_row(ui, m, enabled);
+                self.overlay_settings(ui, sh);
+            });
+        });
+    }
+
+    /// The photo as it's drawn, small (3.x MaskPreview), with the selected mask's name.
+    fn mask_preview(&self, ui: &mut Ui) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 168.0), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect(rect, CornerRadius::same(R2), Color32::from_rgb(12, 12, 12), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+        match &self.preview {
+            Some((tex, [w, h])) if self.open.is_some() => {
+                let inner = rect.shrink(1.0);
+                let k = (inner.width() / *w as f32).min(inner.height() / *h as f32);
+                let r = Rect::from_center_size(inner.center(), egui::vec2(*w as f32 * k, *h as f32 * k));
+                p.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+                let name = self.sel_mask().and_then(|m| m["name"].as_str().map(String::from)).unwrap_or_else(|| "No mask selected".into());
+                let g = p.layout_no_wrap(name, egui::FontId::proportional(11.0), MUTED);
+                let tag = Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.bottom() - 6.0 - g.size().y - 2.0), g.size() + egui::vec2(12.0, 2.0));
+                p.rect_filled(tag, CornerRadius::same(4), Color32::from_rgba_unmultiplied(28, 28, 28, 204));
+                p.galley(tag.min + egui::vec2(6.0, 1.0), g, MUTED);
+            }
+            _ => {
+                p.text(rect.center(), egui::Align2::CENTER_CENTER, "Mask preview", egui::FontId::proportional(12.0), MUTED);
+            }
+        }
+    }
+
+    /// Overlay (3.x OverlaySettings): on the photo, pins, style, colour, opacity, outline.
+    fn overlay_settings(&mut self, ui: &mut Ui, sh: &mut crate::app::Shared) {
+        let top = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, LINE));
+        ui.add_space(0.0);
+        let mut open = sh.cfg.overlay_open;
+        if section_toggle(ui, "Overlay", &mut open) {
+            sh.cfg.overlay_open = open;
+            sh.cfg.save();
+        }
+        if !open {
+            return;
+        }
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                widgets::check(ui, &mut self.mk.overlay, "Show on photo");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::kbd(ui, "O"));
+            });
+            ui.horizontal(|ui| {
+                widgets::check(ui, &mut self.mk.pins, "Outlines and pins");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::kbd(ui, "H"));
+            });
+            let mut style = self.mk.ov_style;
+            super::rpanel::dev_line(ui, "Style", |ui| {
+                super::rpanel::dd("mask-ov-style", OVERLAY_STYLES[style.min(4)]).width(140.0).show_ui(ui, |ui| {
+                    for (i, l) in OVERLAY_STYLES.iter().enumerate() {
+                        if widgets::Item::new(l).checked(style == i).show(ui) {
+                            style = i;
+                        }
+                    }
+                });
+            });
+            if style != self.mk.ov_style {
+                self.mk.ov_style = style;
+                self.dirty = true;
+            }
+            let colored = style < 3;
+            let outline = style == 1 || style == 2;
+            if colored {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+                for (i, c) in OVERLAY_COLORS.iter().enumerate() {
+                    let ctr = egui::pos2(r.left() + 11.0 + i as f32 * 26.0, r.center().y);
+                    let resp = ui.interact(Rect::from_center_size(ctr, egui::vec2(20.0, 20.0)), ui.scope_id().with(("swatch", i)), Sense::click());
+                    let on = self.mk.ov_color == *c;
+                    ui.painter().circle_filled(ctr, 10.0, Color32::from_rgb(c[0], c[1], c[2]));
+                    if on {
+                        ui.painter().circle_stroke(ctr, 9.0, Stroke::new(2.0, BG2));
+                        ui.painter().circle_stroke(ctr, 11.0, Stroke::new(2.0, TEXT));
+                    } else {
+                        ui.painter().circle_stroke(ctr, 10.5, Stroke::new(1.0, LINE2));
+                    }
+                    let hex = format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+                    if resp.on_hover_text(hex).clicked() {
+                        self.mk.ov_color = *c;
+                        self.dirty = true;
+                    }
                 }
-            });
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                crate::widgets::check(ui, &mut self.mk.overlay, "Show overlay (O)");
-            });
+                if let Some(c) = panels::slider(ui, "mask-ov-opacity", "Opacity", self.mk.ov_opacity, 0.0, 100.0, 50.0, 1.0, 0, false, true) {
+                    self.mk.ov_opacity = c.value;
+                    self.dirty = true;
+                }
+            }
+            if outline {
+                if let Some(c) = panels::slider(ui, "mask-ov-line", "Outline", self.mk.ov_line, 1.0, 6.0, 2.0, 0.5, 1, false, true) {
+                    self.mk.ov_line = c.value;
+                    self.dirty = true;
+                }
+            }
         });
     }
 
@@ -1347,7 +1490,7 @@ impl Develop {
         to_screen: &dyn Fn(f64, f64) -> Pos2,
         from_screen: &dyn Fn(Pos2) -> (f64, f64),
     ) -> bool {
-        if !self.mk.on {
+        if !self.mk.on || !self.mk.pins {
             return false;
         }
         let Some(m) = self.sel_mask().cloned() else {
