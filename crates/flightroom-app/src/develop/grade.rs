@@ -155,7 +155,7 @@ impl Develop {
         let Some(o) = &self.open else { return };
         let typed = mood::parse_mood(text);
         if !text.trim().is_empty() && typed.is_none() {
-            sh.say(format!("\"{}\" isn't a mood Flightroom knows yet. Try words like dreamy, warm, moody, faded or teal.", text.trim()));
+            sh.say(format!("\"{}\" isn't something AI grade knows yet. Try a mood like dreamy, warm, moody or teal, or an ask like \"make the subject pop\" or \"darker background\".", text.trim()));
             return;
         }
         if typed.is_none() && !self.gr.look {
@@ -183,7 +183,7 @@ impl Develop {
             return;
         }
         // The subject is found while the grade is worked out (it's the slow part).
-        let subject = self.gr.subject && self.mk.ai.ready("subject");
+        let subject = (self.gr.subject || typed.as_ref().is_some_and(|m| m.wants_subject())) && self.mk.ai.ready("subject");
         if subject && self.mk.subject_for(&id).is_none() {
             if let Some(e) = &self.engine {
                 e.send(Job::Ai { id: id.clone(), s: Box::new(base.clone()), task: "subject".into() });

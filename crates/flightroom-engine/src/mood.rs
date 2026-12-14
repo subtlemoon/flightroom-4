@@ -124,6 +124,13 @@ pub const LOOKS: &[Look] = &[
     Look { id: "vignette", words: &["vignette", "vignetted", "vignetting", "framed"], set: &[("vignette", -25.)], ..L },
     Look { id: "bloom", words: &["bloom", "blooming", "bloomy", "orton"], glow: Some([2., 30., 45., 60., 15.]), ..L },
     Look { id: "halation", words: &["halation", "halo", "halos", "cinestill"], glow: Some([3., 30., 35., 55., 40.]), ..L },
+    // Asks rather than moods ("make the logos stand out", "darker background").
+    Look { id: "stand-out", words: &["standout", "pop", "pops", "popping", "emphasize", "emphasise", "emphasis", "focus", "readable", "legible", "clearer", "sharper", "sharpen", "sharpness", "detail", "details", "detailed", "definition", "defined"],
+        set: &[("clarity", 10.), ("texture", 15.), ("dehaze", 4.)], sub: &[("pop", 0.1), ("clarity", 20.), ("texture", 20.), ("sat", 6.)], ..L },
+    Look { id: "bright-subject", words: &[], sub: &[("pop", 0.14), ("clarity", 10.)], ..L },
+    Look { id: "dark-subject", words: &[], sub: &[("pop", -0.1)], ..L },
+    Look { id: "dark-background", words: &[], d_key: -0.06, set: &[("vignette", -15.)], sub: &[("pop", 0.13)], ..L },
+    Look { id: "bright-background", words: &[], d_key: 0.05, set: &[("shadows", 10.)], ..L },
     Look { id: "sporty", words: &["sporty", "sport", "sports", "action", "racing", "speed", "energetic", "aggressive"], style: true, spread: 1.15, chroma: 1.1, set: &[("clarity", 15.), ("dehaze", 8.), ("vignette", -12.)], sub: &[("pop", 0.07), ("clarity", 15.), ("texture", 10.)], ..L },
 ];
 
@@ -204,6 +211,14 @@ pub struct Mood {
     pub unknown: Vec<String>,
 }
 
+impl Mood {
+    /// It asks for something done to the subject, so the subject is needed even
+    /// with Subject turned off.
+    pub fn wants_subject(&self) -> bool {
+        self.looks.iter().any(|l| matches!(l.0, "stand-out" | "bright-subject" | "dark-subject" | "dark-background"))
+    }
+}
+
 /// Joins words that belong together ("golden hour"), as mood.js's replaces do.
 fn join_pairs(t: &str) -> String {
     // (first word, the words that may sit between, second word, what they become)
@@ -253,13 +268,67 @@ fn join_pairs(t: &str) -> String {
     out
 }
 
+/// Words for what an ask is about: the subject (the AI Subject mask) or the rest.
+#[rustfmt::skip]
+const SUBJECT_WORDS: &[&str] = &["subject", "subjects", "person", "people", "face", "faces", "skin", "model", "logo", "logos", "text", "lettering", "letters", "sign", "signs", "branding", "brand", "sponsor", "sponsors", "decals", "car", "kart", "bike", "product", "main", "foreground", "them", "him", "her"];
+const BACKGROUND_WORDS: &[&str] = &["background", "backgrounds", "bg", "backdrop", "surroundings", "rest", "everything", "else", "around", "behind"];
+
+/// Phrases that are one ask ("stand out", "bring out").
+fn join_asks(t: &str) -> String {
+    let mut t = format!(" {t} ");
+    for (from, to) in [
+        (" stand out ", " standout "),
+        (" stands out ", " standout "),
+        (" standing out ", " standout "),
+        (" stand-out ", " standout "),
+        (" bring out ", " standout "),
+        (" brings out ", " standout "),
+        (" pop out ", " pop "),
+        (" more visible ", " standout "),
+        (" easier to read ", " readable "),
+    ] {
+        t = t.replace(from, to);
+    }
+    t
+}
+
 /// What a mood in words asks for, or None when nothing in it is a mood Flightroom knows.
 pub fn parse_mood(text: &str) -> Option<Mood> {
-    let t = join_pairs(&text.to_lowercase());
-    let words = t.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '&')).filter(|w| !w.is_empty());
+    let t = join_asks(&join_pairs(&text.to_lowercase())).replace([',', ';', '.', '!', '?'], " , ");
+    let words: Vec<&str> = t.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '&' || c == ',')).filter(|w| !w.is_empty()).collect();
+    // The nearest subject or background word within a few words: "brighter
+    // subject", "make the background darker".
+    // Looks after the word first ("darker background"), then before it
+    // ("background darker"); a comma, "and" or "but" ends the search.
+    let target = |i: usize| -> Option<bool> {
+        let side = |step: isize| -> Option<(usize, bool)> {
+            let mut j = i as isize;
+            for d in 1..=4 {
+                j += step;
+                let w = *words.get(usize::try_from(j).ok()?)?;
+                if matches!(w, "and" | "but" | "while" | "," | "with") {
+                    return None;
+                }
+                if SUBJECT_WORDS.contains(&w) {
+                    return Some((d, true));
+                }
+                if BACKGROUND_WORDS.contains(&w) {
+                    return Some((d, false));
+                }
+            }
+            None
+        };
+        match (side(1), side(-1)) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a.1 } else { b.1 }),
+            (a, b) => a.or(b).map(|x| x.1),
+        }
+    };
     let mut m = Mood::default();
     let (mut k, mut not) = (1.0, false);
-    for w in words {
+    for (i, &w) in words.iter().enumerate() {
+        if w == "," || SUBJECT_WORDS.contains(&w) || BACKGROUND_WORDS.contains(&w) {
+            continue;
+        }
         if MORE.contains(&w) {
             k = 1.5;
             continue;
@@ -275,7 +344,13 @@ pub fn parse_mood(text: &str) -> Option<Mood> {
         if SKIP.contains(&w) {
             continue;
         }
-        let id = look_for(w);
+        let id = look_for(w).map(|id| match (id, target(i)) {
+            ("bright", Some(true)) => "bright-subject",
+            ("dark", Some(true)) => "dark-subject",
+            ("bright", Some(false)) => "bright-background",
+            ("dark", Some(false)) => "dark-background",
+            _ => id,
+        });
         let hue = COLOR_WORDS.iter().find(|c| c.0 == w).map(|c| c.1).or_else(|| {
             if w.len() >= 5 {
                 COLOR_WORDS.iter().find(|c| near(w, c.0) <= 1).map(|c| c.1)
@@ -1134,6 +1209,14 @@ mod tests {
         assert_eq!(parse_mood("teal & orange").unwrap().looks[0].0, "cinematic");
         assert_eq!(parse_mood("moody teal").unwrap().name, "moody teal");
         assert!(parse_mood("qwzx florp").is_none());
+        assert_eq!(parse_mood("Make the logos stand out").unwrap().looks, vec![("stand-out", 1.0)]);
+        assert_eq!(parse_mood("make the subject pop").unwrap().looks, vec![("stand-out", 1.0)]);
+        assert_eq!(parse_mood("brighter subject, darker background").unwrap().looks, vec![("bright-subject", 1.0), ("dark-background", 1.0)]);
+        assert_eq!(parse_mood("make the background a bit darker").unwrap().looks, vec![("dark-background", 0.5)]);
+        assert_eq!(parse_mood("brighten the faces").unwrap().looks, vec![("bright-subject", 1.0)]);
+        assert_eq!(parse_mood("subject brighter and background darker").unwrap().looks, vec![("bright-subject", 1.0), ("dark-background", 1.0)]);
+        assert_eq!(parse_mood("darker and moody").unwrap().looks, vec![("dark", 1.0), ("moody", 1.0)]);
+        assert!(recipe_for(&parse_mood("make the logos stand out").unwrap(), 1.0).sub.pop > 0.09);
         assert!(parse_mood("").is_none());
     }
 
@@ -1155,7 +1238,7 @@ mod tests {
 
     #[test]
     fn lands_on_the_mood() {
-        for words in ["warm", "cold", "dreamy", "moody", "vivid", "muted", "bright", "dramatic"] {
+        for words in ["warm", "cold", "dreamy", "moody", "vivid", "muted", "bright", "dramatic", "make the logos stand out", "darker background"] {
             let r = recipe_for(&parse_mood(words).unwrap(), 1.0);
             let g = solve_grade(&base(), &r, fake_render, |_, _| {}).unwrap();
             assert!((g.after.l50 - g.want.l).abs() < 0.03, "{words} L");
