@@ -655,161 +655,433 @@ impl App {
         std::thread::spawn(move || *out.lock().unwrap() = Some(ai.status()));
     }
 
+    /// AI masks (3.x AiDeviceCard), plus 4.0's models.
     fn ai_card(&mut self, ui: &mut Ui) {
+        sec_title(ui, "AI masks");
         let st = self.ai_status.lock().unwrap().clone();
         let Some(st) = st else {
-            ui.label(widgets::dim("Checking the AI models..."));
+            muted_p(ui, "Checking the AI models…");
             return;
         };
-        let names = [
-            ("subject", "Subject"),
-            ("landscape", "Sky and landscape"),
-            ("people", "People and skin"),
-            ("denoise", "Denoise"),
-            ("grade", "Grade by mood"),
-        ];
+        let mut prefer = st.prefer.clone();
+        update_row(ui, |ui| {
+            ui.label(egui::RichText::new("Run on").color(MUTED));
+        }, |ui| {
+            let label = match prefer.as_str() { "gpu" => "Graphics card", "cpu" => "Processor", _ => "Automatic" };
+            crate::widgets::Dd::from_id_salt("set-ai-run").selected_text(label).show_ui(ui, |ui| {
+                for (k, n) in [("auto", "Automatic"), ("gpu", "Graphics card"), ("cpu", "Processor")] {
+                    if crate::widgets::Item::new(n).checked(prefer == k).show(ui) {
+                        prefer = k.into();
+                    }
+                }
+            });
+        });
+        if prefer != st.prefer {
+            match self.sh.ai.clone().prefer(&prefer) {
+                Ok(()) => self.refresh_ai(),
+                Err(e) => self.sh.say(format!("Couldn't change it: {e}")),
+            }
+        }
+        let dev = st.device.clone().unwrap_or_else(|| "processor".into());
+        small_p(ui, &format!("Now on the {dev}. Automatic uses a separate graphics card when the computer has one, and the processor otherwise: graphics built into the processor are faster at it, but can flicker or crash while a mask is worked out."));
+        if !st.on_cpu.is_empty() {
+            small_p(ui, "Your graphics card turned down some models, so those run on the processor.");
+        }
+        let names = [("subject", "Subject"), ("landscape", "Sky and landscape"), ("people", "People and skin"), ("denoise", "Denoise"), ("grade", "Grade by mood")];
+        let mut lines = Vec::new();
         for (k, n) in names {
             if let Some(&have) = st.features.get(k) {
                 let left = st.sizes.get(k).copied().unwrap_or(0) as f64 / 1e6;
-                let text = if have {
-                    format!("{n}: downloaded")
-                } else {
-                    format!("{n}: {left:.0} MB to download on first use")
-                };
-                ui.label(widgets::dim(text));
+                lines.push(if have { format!("{n}: downloaded") } else { format!("{n}: {left:.0} MB to download on first use") });
             }
+        }
+        if !lines.is_empty() {
+            small_p(ui, &lines.join(" · "));
         }
         if let Some(e) = &st.error {
-            ui.label(widgets::faint(format!("Couldn't check for models: {e}")));
+            small_p(ui, &format!("Couldn't check for models: {e}"));
         }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(widgets::dim("Run AI on"));
-            for (k, n) in [
-                ("auto", "Automatic"),
-                ("gpu", "Graphics card"),
-                ("cpu", "Processor"),
-            ] {
-                if ui.selectable_label(st.prefer == k, n).clicked() && st.prefer != k {
-                    match self.sh.ai.clone().prefer(k) {
-                        Ok(()) => self.refresh_ai(),
-                        Err(e) => self.sh.say(format!("Couldn't change it: {e}")),
-                    }
-                }
-            }
-        });
-        if let Some(d) = &st.device {
-            ui.label(widgets::faint(format!("Masks run on the {d} now.")));
-        }
-        if !st.on_cpu.is_empty() {
-            ui.label(widgets::faint(
-                "Your graphics card turned down some models, so those run on the processor.",
-            ));
-        }
-        ui.add_space(6.0);
-        if crate::widgets::check(ui, &mut self.sh.cfg.ai_notify, "Tell me when an AI job finishes while Flightroom is in the background").changed() {
-            self.sh.cfg.save();
-        }
-        ui.add_space(4.0);
-        ui.label(widgets::faint(format!(
-            "Models folder (shared with Flightroom 3.x): {}",
-            config::models_dir().display()
-        )));
+        small_p(ui, &format!("Models folder (shared with Flightroom 3.x): {}", config::models_dir().display()));
     }
 
+    /// App updates (3.x UpdatesCard): version, status, Check now / Restart now.
     fn updates_card(&mut self, ui: &mut Ui) {
+        sec_title(ui, "App updates");
         let st = self.updates.status();
-        ui.label(widgets::dim(format!("You have version {}. 4.0 updates on its own, separate from Flightroom 3.x.", env!("CARGO_PKG_VERSION"))));
-        if !st.message.is_empty() {
-            ui.add_space(4.0);
-            ui.label(widgets::faint(&st.message));
-        }
-        if matches!(st.state.as_str(), "checking" | "downloading") {
+        let busy = matches!(st.state.as_str(), "checking" | "downloading");
+        if busy {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let busy = matches!(st.state.as_str(), "checking" | "downloading");
-            if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, "Check now")).inner.clicked() {
-                self.updates.check(ui.ctx());
-            }
-            if st.state == "ready" && widgets::button(ui, "Restart now").clicked() && self.updates.install(true) {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        let mut check = false;
+        let mut restart = false;
+        update_row(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(egui::RichText::new(format!("Flightroom {}", env!("CARGO_PKG_VERSION"))).font(crate::theme::semibold(15.0)).color(TEXT));
+                ui.label(widgets::small(if st.message.is_empty() { "Not checked yet".to_string() } else { st.message.clone() }));
+            });
+        }, |ui| {
+            if st.state == "ready" {
+                restart = widgets::btn(ui, Some("refresh"), "Restart now", widgets::Kind::Primary, false).clicked();
+            } else {
+                check = ui.add_enabled_ui(!busy, |ui| widgets::btn(ui, Some("refresh"), "Check now", widgets::Kind::Normal, false)).inner.clicked();
             }
         });
+        if check {
+            self.updates.check(ui.ctx());
+        }
+        if restart && self.updates.install(true) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        small_p(ui, "Fixes download in the background and install when you close the app. 4.0 updates on its own, separate from Flightroom 3.x.");
+    }
+
+    /// Culling (3.x CullingCard): the rating and zoom keys, zoom amount, auto-advance, the thumbnail cache.
+    fn culling_card(&mut self, ui: &mut Ui) {
+        sec_title(ui, "Culling");
+        muted_p(ui, "Keys that set star ratings. Click a key, then press the one you want. The number row and the number pad both work for the default keys.");
+        let ctx = ui.ctx().clone();
+        let lid = egui::Id::new("settings-key-listen");
+        let nid = egui::Id::new("settings-key-note");
+        let mut listening: Option<usize> = ctx.data(|d| d.get_temp(lid));
+        let mut note: String = ctx.data(|d| d.get_temp(nid)).unwrap_or_default();
+        let mut keys = self.sh.cfg.keys.clone();
+        keys.resize(7, String::new());
+        let defaults = config::default_keys();
+        for (i, k) in keys.iter_mut().enumerate() {
+            if k.is_empty() {
+                *k = defaults[i].clone();
+            }
+        }
+        // A key pressed while one is listening.
+        if let Some(slot) = listening {
+            let pressed = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                    _ => None,
+                })
+            });
+            if let Some(key) = pressed {
+                let name = key.name().to_string();
+                let reserved = matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::Home | egui::Key::End | egui::Key::Tab | egui::Key::Enter);
+                if key == egui::Key::Escape {
+                    listening = None;
+                } else if reserved {
+                    note = format!("{name} is used for moving around or zooming. Pick another key.");
+                } else if slot == 6 && keys[..6].contains(&name) {
+                    let r = keys.iter().position(|k| *k == name).unwrap();
+                    note = format!("{name} already sets {}. Pick another key.", if r < 5 { format!("{} star{}", r + 1, if r > 0 { "s" } else { "" }) } else { "no rating".into() });
+                } else if slot < 6 && keys[6] == name {
+                    note = format!("{name} is the zoom key. Pick another key.");
+                } else {
+                    // Another rating with that key swaps with this one (3.x assignKey).
+                    if let Some(other) = keys[..6].iter().position(|k| *k == name) {
+                        if other != slot && slot < 6 {
+                            keys[other] = keys[slot].clone();
+                        }
+                    }
+                    keys[slot] = name;
+                    note.clear();
+                    listening = None;
+                }
+                ctx.input_mut(|i| i.events.clear());
+            }
+        }
+        // The grid: 1-5 stars, Clear rating, Zoom in / out (3.x .key-grid, cells at least 200 px).
+        let w = ui.available_width();
+        let cols = ((w + 8.0) / 208.0).floor().max(1.0) as usize;
+        let cw = (w - 8.0 * (cols as f32 - 1.0)) / cols as f32;
+        let order = [0usize, 1, 2, 3, 4, 5, 6];
+        for row in order.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for &slot in row {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(cw, 46.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, egui::CornerRadius::same(R2), crate::widgets::PANEL2);
+                    let left = egui::pos2(r.left() + 12.0, r.center().y);
+                    if slot < 5 {
+                        let n = slot + 1;
+                        let mut job = egui::text::LayoutJob::default();
+                        let f = egui::TextFormat { font_id: egui::FontId::proportional(14.0), color: STAR, extra_letter_spacing: 1.0, ..Default::default() };
+                        job.append(&"★".repeat(n), 0.0, f.clone());
+                        job.append(&"★".repeat(5 - n), 0.0, egui::TextFormat { color: white(46), ..f });
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(left - egui::vec2(0.0, g.size().y / 2.0), g, STAR);
+                    } else {
+                        ui.painter().text(left, egui::Align2::LEFT_CENTER, if slot == 5 { "Clear rating" } else { "Zoom in / out" }, egui::FontId::proportional(14.0), TEXT);
+                    }
+                    let on = listening == Some(slot);
+                    let text = if on { "Press a key…".to_string() } else { keys[slot].clone() };
+                    let g = ui.painter().layout_no_wrap(text.clone(), egui::FontId::monospace(13.0), TEXT);
+                    let kw = (g.size().x + 20.0).max(44.0);
+                    let kr = egui::Rect::from_min_size(egui::pos2(r.right() - 12.0 - kw, r.center().y - 15.0), egui::vec2(kw, 30.0));
+                    let resp = ui.interact(kr, egui::Id::new(("keycap", slot)), egui::Sense::click());
+                    let p = ui.painter();
+                    p.rect(kr, egui::CornerRadius::same(R), BG2, Stroke::new(1.0, if on { white(140) } else { LINE2 }), egui::StrokeKind::Inside);
+                    p.rect_filled(egui::Rect::from_min_max(egui::pos2(kr.left() + 1.0, kr.bottom() - 3.0), egui::pos2(kr.right() - 1.0, kr.bottom() - 1.0)), egui::CornerRadius::same(2), LINE2);
+                    p.galley(kr.center() - g.size() / 2.0 - egui::vec2(0.0, 1.0), g, TEXT);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        listening = if on { None } else { Some(slot) };
+                        note.clear();
+                    }
+                }
+            });
+            ui.add_space(8.0 - ui.spacing().item_spacing.y);
+        }
+        if !note.is_empty() {
+            ui.label(egui::RichText::new(&note).size(12.0).color(WARN));
+        }
+        ui.add_space(4.0);
+        let is_default = keys == defaults;
+        if ui.add_enabled_ui(!is_default, |ui| widgets::btn(ui, None, "Reset keys", widgets::Kind::Normal, true)).inner.clicked() {
+            keys = defaults.clone();
+        }
+        if keys != self.sh.cfg.keys {
+            self.sh.cfg.keys = keys;
+            self.sh.cfg.save();
+        }
+        ctx.data_mut(|d| {
+            d.insert_temp(lid, listening);
+            d.insert_temp(nid, note);
+        });
+        if listening.is_some() {
+            ctx.request_repaint();
+        }
+        ui.add_space(10.0);
+        let mut z = self.sh.cfg.zoom;
+        update_row(ui, |ui| {
+            ui.label(egui::RichText::new("Zoom amount").color(TEXT));
+        }, |ui| {
+            let opts: Vec<(u32, String)> = config::ZOOM_LEVELS.iter().map(|z| (*z, format!("{z}%"))).collect();
+            let opts: Vec<(u32, &str)> = opts.iter().map(|(z, s)| (*z, s.as_str())).collect();
+            widgets::seg_small(ui, &mut z, &opts);
+        });
+        if z != self.sh.cfg.zoom {
+            self.sh.cfg.zoom = z;
+            self.sh.cfg.save();
+        }
+        small_p(ui, "100% shows every pixel of the photo, which is best for checking focus. 200% and up magnify further.");
+        if toggle_big(ui, &mut self.sh.cfg.auto_advance, "Go to the next photo after rating") {
+            self.sh.cfg.save();
+        }
+        if toggle_big(ui, &mut self.sh.cfg.subfolders, "Include subfolders when opening a folder") {
+            self.sh.cfg.save();
+        }
+        small_p(ui, "Other keys: ← → move between photos, Home / End jump to the first or last, Esc zooms back out. Clicking the photo zooms in on the spot you clicked, and dragging moves around.");
+        small_p(ui, "Stars are written to an .xmp file next to each RAW photo (for example JWL_5769.xmp), the standard Lightroom, Bridge and Capture One read. The RAW file itself is never changed. JPEGs without a RAW keep their stars inside the file.");
+        // Thumbnail cache (.cull-cache): a rule above.
+        let r = ui.available_rect_before_wrap();
+        ui.painter().hline(r.x_range(), r.top() + 4.0, Stroke::new(1.0, LINE));
+        ui.add_space(16.0);
+        let bytes = self.sh.photos.cache_size();
+        let mut clear = false;
+        update_row(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(egui::RichText::new("Thumbnail cache").color(TEXT));
+                ui.label(widgets::small(format!("{} on disk · {:.0} MB on the graphics card now", fmt_bytes(bytes), self.sh.images.gpu_bytes() as f64 / 1e6)));
+            });
+        }, |ui| {
+            clear = ui.add_enabled_ui(bytes > 0, |ui| widgets::btn(ui, None, "Clear", widgets::Kind::Normal, true)).inner.clicked();
+        });
+        if clear {
+            self.sh.photos.clear_cache();
+            self.sh.say("Thumbnails cleared".into());
+        }
     }
 
     fn settings(&mut self, ui: &mut Ui) {
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(40, 32))).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.set_max_width(640.0);
-            ui.label(egui::RichText::new("Settings").font(crate::theme::semibold(24.0)).color(TEXT));
-            ui.add_space(20.0);
-            card(ui, "Culling", |ui| {
-                if crate::widgets::check(ui, &mut self.sh.cfg.auto_advance, "Go to the next photo after rating").changed() {
-                    self.sh.cfg.save();
-                }
-                if crate::widgets::check(ui, &mut self.sh.cfg.subfolders, "Include subfolders when opening a folder").changed() {
-                    self.sh.cfg.save();
-                }
-                ui.add_space(4.0);
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // 3.x .view.narrow: 760 px at most, centred, 32 px around.
+                let full = ui.available_width();
+                let w = (full - 64.0).min(760.0);
+                ui.add_space(32.0);
                 ui.horizontal(|ui| {
-                    ui.label(widgets::dim("Zoom on click"));
-                    for z in config::ZOOM_LEVELS {
-                        if ui.selectable_label(self.sh.cfg.zoom == z, format!("{z}%")).clicked() {
-                            self.sh.cfg.zoom = z;
-                            self.sh.cfg.save();
-                        }
-                    }
+                    ui.add_space((full - w) / 2.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        widgets::view_head(ui, "App", "Settings");
+                        ui.add_space(24.0);
+                        widgets::card(ui, |ui| self.updates_card(ui));
+                        widgets::card(ui, |ui| {
+                            sec_title(ui, "Start page");
+                            let groups: Vec<(String, String)> = self.gear.g.groups().iter().map(|g| (format!("group:{}", g["id"].as_str().unwrap_or("")), g["name"].as_str().unwrap_or("").to_string())).collect();
+                            let pages = [("home", "Home"), ("cull", "Culling"), ("develop", "Develop"), ("library", "Library"), ("mygear", "My Gear"), ("catalog", "Catalog"), ("news", "News")];
+                            let mut sp = self.sh.cfg.start_page.clone();
+                            let label = pages.iter().find(|p| p.0 == sp).map(|p| p.1.to_string()).or_else(|| groups.iter().find(|g| g.0 == sp).map(|g| g.1.clone())).unwrap_or_else(|| "Home".into());
+                            update_row(ui, |ui| {
+                                ui.label(egui::RichText::new("The page Flightroom opens on.").color(MUTED));
+                            }, |ui| {
+                                crate::widgets::Dd::from_id_salt("set-start").selected_text(label).show_ui(ui, |ui| {
+                                    for (k, l) in pages {
+                                        if crate::widgets::Item::new(l).checked(sp == k).show(ui) {
+                                            sp = k.into();
+                                        }
+                                    }
+                                    for (k, l) in &groups {
+                                        if crate::widgets::Item::new(l).checked(sp == *k).hint("Group").show(ui) {
+                                            sp = k.clone();
+                                        }
+                                    }
+                                });
+                            });
+                            if sp != self.sh.cfg.start_page {
+                                self.sh.cfg.start_page = sp;
+                                self.sh.cfg.save();
+                            }
+                        });
+                        widgets::card(ui, |ui| self.culling_card(ui));
+                        widgets::card(ui, |ui| {
+                            sec_title(ui, "Notifications");
+                            if toggle_big(ui, &mut self.sh.cfg.ai_notify, "Tell me when an AI job is done") {
+                                self.sh.cfg.save();
+                            }
+                            small_p(ui, "When AI Denoise, an AI mask, an AI grade or an AI download finishes while you're in another window, Windows shows a notification and Flightroom's taskbar button flashes. Nothing shows while Flightroom is in front.");
+                        });
+                        widgets::card(ui, |ui| self.ai_card(ui));
+                        widgets::card(ui, |ui| {
+                            sec_title(ui, "Editing apps you use");
+                            muted_p(ui, "Presets check whether these apps can open each camera's photos and video.");
+                            let mut apps = self.gear.g.apps();
+                            let before = apps.clone();
+                            for (id, name, kind) in flightroom_core::compat::EDITING_APPS {
+                                let mut on = apps.iter().any(|a| a == id);
+                                if toggle_big(ui, &mut on, &format!("{name}  ·  {}", if kind == "photo" { "RAW photos" } else { "video" })) {
+                                    if on {
+                                        apps.push(id.to_string());
+                                    } else {
+                                        apps.retain(|a| a != id);
+                                    }
+                                }
+                            }
+                            if apps != before {
+                                self.gear.g.set_apps(apps);
+                            }
+                        });
+                        widgets::card(ui, |ui| {
+                            sec_title(ui, "Backup");
+                            muted_p(ui, "Everything is saved on this computer automatically. Export a backup to move it to another PC.");
+                            let id = egui::Id::new("settings-backup-msg");
+                            let mut msg: String = ui.ctx().data(|d| d.get_temp(id)).unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if widgets::btn(ui, None, "Export backup", widgets::Kind::Normal, false).clicked() {
+                                    msg = self.export_backup();
+                                }
+                                if widgets::btn(ui, None, "Import backup", widgets::Kind::Normal, false).clicked() {
+                                    msg = self.import_backup();
+                                }
+                            });
+                            if !msg.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new(&msg).size(12.0).color(TEXT2));
+                            }
+                            ui.ctx().data_mut(|d| d.insert_temp(id, msg));
+                        });
+                        widgets::card(ui, |ui| {
+                            sec_title(ui, "About Flightroom 4.0");
+                            muted_p(ui, &format!("Version {}. The all-Rust rebuild: Library, Culling, Develop with masks, looks, presets and AI, Retouch with layers and Photoshop documents, Export, and your gear.", env!("CARGO_PKG_VERSION")));
+                            muted_p(ui, "It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars and edits in your sidecars.");
+                            small_p(ui, &format!("Its files: {}", config::data_dir().display()));
+                        });
+                        ui.label(widgets::small("Specs and compatibility data are a starting point. Check the maker's website before buying."));
+                        ui.add_space(64.0);
+                    });
                 });
-                ui.add_space(4.0);
-                ui.label(widgets::faint("Keys: 1 to 5 set stars, 0 clears them, arrows move, Space zooms, Delete sends to the Recycle Bin, F shows focus points, D opens Develop."));
-            });
-            ui.add_space(12.0);
-            card(ui, "Thumbnails", |ui| {
-                let mb = self.sh.photos.cache_size() as f64 / 1e6;
-                ui.label(widgets::dim(format!("{mb:.0} MB of thumbnails kept on disk, so folders open fast the next time.")));
-                ui.add_space(4.0);
-                if widgets::button(ui, "Clear thumbnails").clicked() {
-                    self.sh.photos.clear_cache();
-                    self.sh.say("Thumbnails cleared".into());
-                }
-                ui.add_space(4.0);
-                ui.label(widgets::faint(format!("Pictures on the graphics card now: {:.0} MB", self.sh.images.gpu_bytes() as f64 / 1e6)));
-            });
-            ui.add_space(12.0);
-            card(ui, "AI", |ui| self.ai_card(ui));
-            ui.add_space(12.0);
-            card(ui, "Updates", |ui| self.updates_card(ui));
-            ui.add_space(12.0);
-            card(ui, "About Flightroom 4.0", |ui| {
-                ui.label(widgets::dim(format!("Version {}. Flightroom 4.0 is the all-Rust rebuild: Library, Culling, Develop with masks, looks, presets and AI, Retouch with layers and Photoshop documents, Export, and your gear.", env!("CARGO_PKG_VERSION"))));
-                ui.add_space(4.0);
-                ui.label(widgets::dim("It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars and edits in your sidecars."));
-                ui.add_space(4.0);
-                ui.label(widgets::faint(format!("Its files: {}", config::data_dir().display())));
-            });
             });
         });
     }
+
+    /// Settings > Backup: your gear, groups and kits as one JSON file (3.x's backup format).
+    fn export_backup(&mut self) -> String {
+        let name = format!("flightroom-backup-{}.json", chrono::Local::now().format("%Y-%m-%d"));
+        let text = serde_json::to_string_pretty(&self.gear.g.state).unwrap_or_default();
+        #[cfg(windows)]
+        let path = rfd::FileDialog::new().set_file_name(&name).add_filter("Backup", &["json"]).save_file();
+        #[cfg(not(windows))]
+        let path = std::env::var_os("FR4_SAVE_FILE").map(PathBuf::from);
+        let _ = &name;
+        match path {
+            Some(p) => match std::fs::write(&p, text) {
+                Ok(()) => "Backup saved.".into(),
+                Err(e) => format!("Couldn't save the backup: {e}"),
+            },
+            None => String::new(),
+        }
+    }
+
+    fn import_backup(&mut self) -> String {
+        #[cfg(windows)]
+        let path = rfd::FileDialog::new().add_filter("Backup", &["json"]).pick_file();
+        #[cfg(not(windows))]
+        let path = std::env::var_os("FR4_PICK_FILE").map(PathBuf::from);
+        let Some(p) = path else { return String::new() };
+        let data: Option<serde_json::Value> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        match data {
+            Some(serde_json::Value::Object(o)) if o.get("groups").is_some_and(|g| g.is_array()) => {
+                for (k, v) in o {
+                    self.gear.g.state[k] = v;
+                }
+                self.gear.g.rebuild();
+                self.gear.g.save();
+                "Backup restored.".into()
+            }
+            _ => "That file is not a Flightroom or GearCheck backup.".into(),
+        }
+    }
 }
 
-fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(BG2)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(egui::CornerRadius::same(R3))
-        .inner_margin(20)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                egui::RichText::new(title)
-                    .font(crate::theme::semibold(15.0))
-                    .color(TEXT),
-            );
-            ui.add_space(8.0);
-            body(ui);
-        });
+/// A card's title (3.x .section-title): 13 px, --text-2, 12 px under it.
+fn sec_title(ui: &mut Ui, title: &str) {
+    ui.label(egui::RichText::new(title).size(13.0).color(TEXT2));
+    ui.add_space(12.0);
+}
+
+/// `.card .muted`: 14 px grey, 12 px under it.
+fn muted_p(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(14.0).color(MUTED)).wrap());
+    ui.add_space(12.0);
+}
+
+/// `.muted.small`.
+fn small_p(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(widgets::small(text)).wrap());
+    ui.add_space(12.0);
+}
+
+/// 3.x .update-row: what it is on the left, the control on the right.
+fn update_row(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        left(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+    });
+    ui.add_space(12.0);
+}
+
+/// 3.x .toggle-row.big: a check box on a light band.
+fn toggle_big(ui: &mut Ui, on: &mut bool, label: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
+    ui.painter().rect_filled(r, egui::CornerRadius::same(R2), crate::widgets::PANEL2);
+    let b = egui::Rect::from_center_size(egui::pos2(r.left() + 12.0 + 7.5, r.center().y), egui::vec2(15.0, 15.0));
+    crate::widgets::paint_check(ui, b, *on, resp.hovered());
+    ui.painter().text(egui::pos2(b.right() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), TEXT);
+    ui.add_space(8.0);
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *on = !*on;
+        return true;
+    }
+    false
+}
+
+fn fmt_bytes(b: u64) -> String {
+    if b > 1_000_000_000 {
+        format!("{:.1} GB", b as f64 / 1e9)
+    } else {
+        format!("{} MB", (b as f64 / 1e6).round())
+    }
 }
 
 impl eframe::App for App {

@@ -327,7 +327,7 @@ impl Develop {
     pub(crate) fn test_copy(&mut self, step: u32) {
         match step {
             0 => {
-                self.sections.insert("presets");
+                //TMPFIX
                 self.open_copy();
             }
             _ => {
