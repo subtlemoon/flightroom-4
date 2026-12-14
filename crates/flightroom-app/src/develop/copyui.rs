@@ -36,14 +36,14 @@ struct Dlg {
 }
 
 impl Cp {
-    fn presets(&mut self) -> &mut Vec<Preset> {
+    pub(super) fn presets(&mut self) -> &mut Vec<Preset> {
         self.presets.get_or_insert_with(copy::load_presets)
     }
 }
 
 impl Develop {
     /// The photos an action applies to: the one on screen and any picked in the filmstrip.
-    fn targets(&self) -> Vec<usize> {
+    pub(super) fn targets(&self) -> Vec<usize> {
         (0..self.list.len()).filter(|&i| i == self.cur || self.cp.picked.contains(&self.list[i].id)).collect()
     }
 
@@ -54,7 +54,7 @@ impl Develop {
         }
     }
 
-    fn new_preset(&mut self) {
+    pub(super) fn new_preset(&mut self) {
         if self.open.as_ref().is_some_and(|o| o.problem.is_none()) {
             self.cp.dlg = Some(Dlg { naming: true, name: String::new(), groups: copy::default_groups() });
         }
@@ -66,7 +66,7 @@ impl Develop {
         }
     }
 
-    fn apply_preset(&mut self, p: &Preset) {
+    pub(super) fn apply_preset(&mut self, p: &Preset) {
         self.cp.hover = None;
         self.cp.hover_id = None;
         self.dirty = true;
@@ -214,47 +214,6 @@ impl Develop {
     }
 
     /// Right-click on a filmstrip photo.
-    pub(super) fn strip_menu(&mut self, ui: &mut Ui) {
-        let n = self.targets().len();
-        let ready = self.open.as_ref().is_some_and(|o| o.problem.is_none());
-        if ui.add_enabled(ready, egui::Button::new("Copy settings…").shortcut_text("Ctrl+C")).clicked() {
-            self.open_copy();
-            ui.close();
-        }
-        let label = if n > 1 { format!("Paste settings to {n} photos") } else { "Paste settings".into() };
-        if ui.add_enabled(self.cp.clip.is_some(), egui::Button::new(label).shortcut_text("Ctrl+V")).clicked() {
-            self.paste();
-            ui.close();
-        }
-        ui.separator();
-        let label = if n > 1 { format!("Apply preset to {n} photos") } else { "Apply preset".into() };
-        ui.add_enabled_ui(ready, |ui| {
-            ui.menu_button(label, |ui| {
-                let mine = self.cp.presets().clone();
-                let mut chosen = None;
-                for (head, list) in [("Yours", mine), ("Flightroom", copy::built_in()), ("Glow", copy::glow_built_in())] {
-                    if list.is_empty() {
-                        continue;
-                    }
-                    ui.label(egui::RichText::new(head).size(11.0).color(MUTED));
-                    for p in list {
-                        if ui.button(&p.name).clicked() {
-                            chosen = Some(p);
-                        }
-                    }
-                }
-                if let Some(p) = chosen {
-                    self.apply_preset(&p);
-                    ui.close();
-                }
-            });
-        });
-        if ui.add_enabled(ready, egui::Button::new("New preset from this photo…")).clicked() {
-            self.new_preset();
-            ui.close();
-        }
-    }
-
     /// Presets (3.x PresetPanel): a toggle and +, then Yours / Flightroom / Glow.
     /// Hover a preset to see it on the photo, click to apply, right-click for more.
     pub(super) fn presets_block(&mut self, ui: &mut Ui, open: &mut bool, enabled: bool) {

@@ -4,9 +4,11 @@
 
 pub mod copy;
 mod copyui;
+mod crop;
 mod engine;
 mod grade;
 mod masking;
+mod photomenu;
 mod psdlayers;
 pub mod psdsave;
 mod retouch;
@@ -87,7 +89,6 @@ struct Open {
     as_shot: TempTint,
     s: Settings,
     problem: Option<String>,
-    frame: [f64; 2],
     camera: String,
     model: Option<String>,
     shot: String,
@@ -95,6 +96,7 @@ struct Open {
     raw_file: bool,
     sensor: [f64; 2],
     orientation: u32,
+    lens: Option<flightroom_core::lens::Lens>,
     /// One of Retouch's documents: its work is saved into the Photoshop file.
     document: bool,
 }
@@ -123,11 +125,24 @@ pub struct Develop {
         Place,
         bool,
         Option<flightroom_engine::render::MaskView>,
+        bool,
+        Option<flightroom_engine::render::Frame>,
     )>,
     dirty: bool,
     /// The point of the frame at the stage's centre while zoomed (fractions of the frame).
     zoom: Option<(f64, f64)>,
+    /// How far zoomed: screen pixels per developed pixel (1 = 100%).
+    zk: f64,
     before: bool,
+    /// J: clipped shadows and highlights shown.
+    clip: bool,
+    /// R: Crop & straighten (the whole photo shows, the crop on top).
+    crop_mode: bool,
+    crop_drag: Option<crop::Drag>,
+    crop_overlay_cfg: String,
+    /// The rating and zoom keys (Settings), for the menus' hints.
+    keys_cfg: Vec<String>,
+    menu_act: Option<photomenu::MenuAct>,
     curve_ch: usize,
     curve_drag: Option<usize>,
     undo: Vec<Settings>,
@@ -173,7 +188,14 @@ impl Develop {
             sent: None,
             dirty: false,
             zoom: None,
+            zk: 1.0,
             before: false,
+            clip: false,
+            crop_mode: false,
+            crop_drag: None,
+            crop_overlay_cfg: String::new(),
+            keys_cfg: Vec::new(),
+            menu_act: None,
             curve_ch: 0,
             curve_drag: None,
             undo: Vec::new(),
@@ -321,6 +343,7 @@ impl Develop {
         self.open = None;
         self.shown = None;
         self.zoom = None;
+        self.crop_drag = None;
         self.mk.photo_changed();
         self.grade_photo_changed();
         self.sent = None;
@@ -449,7 +472,6 @@ impl Develop {
                         as_shot: o.as_shot,
                         s: o.settings,
                         problem: o.problem,
-                        frame: o.frame,
                         camera: o.camera,
                         model: o.model,
                         shot: o.shot,
@@ -457,6 +479,7 @@ impl Develop {
                         raw_file: o.raw_file,
                         sensor: o.sensor,
                         orientation: o.orientation,
+                        lens: o.lens,
                         document: o.document,
                     });
                     if psd_changed {
@@ -666,6 +689,14 @@ impl Develop {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         self.keys(ui, sh);
+        // Masking and cropping take turns; Retouch has no crop tool.
+        if self.crop_mode && (self.mk.sel.is_some() || self.rt.on) {
+            self.crop_mode = false;
+            self.crop_drag = None;
+            self.dirty = true;
+        }
+        self.crop_overlay_cfg.clone_from(&sh.cfg.crop_overlay);
+        self.keys_cfg.clone_from(&sh.cfg.keys);
         self.mk.on = self.mk.sel.is_some() && !self.rt.on;
         egui::Panel::top("dev-bar")
             .exact_size(64.0)
@@ -745,6 +776,7 @@ impl Develop {
         if self.rt.on {
             self.rt_dialogs(&ctx);
         }
+        self.menu_done(sh);
     }
 
     fn keys(&mut self, ui: &mut Ui, sh: &mut Shared) {
@@ -774,6 +806,7 @@ impl Develop {
                         self.rt.space = Some(false);
                     } else if self.rt.space.take() == Some(false) {
                         self.zoom = if self.zoom.is_some() { None } else { Some((0.5, 0.5)) };
+                        self.zk = 1.0;
                     }
                     continue;
                 }
@@ -802,54 +835,86 @@ impl Develop {
                 self.rt_key(key, modifiers);
                 continue;
             }
+            // Rating and zoom keys come from Settings (3.x keys.js), the number row and pad alike.
+            let name = key.name();
+            let stars = sh.cfg.keys.iter().take(6).position(|k| k == name).map(|i| if i == 5 { 0 } else { i as i32 + 1 });
+            let zoom_key = sh.cfg.keys.get(6).is_some_and(|k| k == name);
+            let free = stars.is_none();
+            let ready = self.open.as_ref().is_some_and(|o| o.problem.is_none());
             match key {
                 Key::Z if modifiers.command && !modifiers.shift => self.step_undo(true),
                 Key::Z if modifiers.command && modifiers.shift => self.step_undo(false),
                 Key::Y if modifiers.command => self.step_undo(false),
                 Key::A if modifiers.command => self.pick_all(),
-                Key::M if !modifiers.command && self.open.as_ref().is_some_and(|o| o.problem.is_none()) => {
-                    self.tool(if modifiers.shift { "radial" } else { "linear" }, None);
-                }
-                Key::O if !modifiers.command => {
-                    self.mk.overlay = !self.mk.overlay;
-                    self.dirty = true;
-                }
-                Key::H if !modifiers.command => self.mk.pins = !self.mk.pins,
-                Key::G if !modifiers.command => self.to_cull(sh),
-                Key::Escape if self.mk.sel.is_some() => self.mk.sel = None,
+                Key::Escape if !self.cp.picked.is_empty() => self.cp.picked.clear(),
+                _ if modifiers.command || modifiers.alt => {}
                 Key::Backslash => {
                     self.before = !self.before;
                     self.dirty = true;
                 }
-                Key::ArrowRight if !modifiers.command => self.step(sh, &ctx, 1),
-                Key::ArrowLeft if !modifiers.command => self.step(sh, &ctx, -1),
-                Key::Space => {
-                    self.zoom = if self.zoom.is_some() {
-                        None
-                    } else {
-                        Some((0.5, 0.5))
+                Key::J => {
+                    self.clip = !self.clip;
+                    self.dirty = true;
+                }
+                Key::G if free => self.to_cull(sh),
+                Key::R => self.toggle_crop(sh),
+                // X while cropping: the ratio between landscape and portrait, as in Lightroom.
+                Key::X if free && self.crop_mode => {
+                    if let (Some(geo), Some(o)) = (self.geometry(), self.open.as_ref()) {
+                        let c = crop::flipped(&geo, o.s.crop.as_ref());
+                        self.set_crop(Some(c));
                     }
                 }
-                Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5
-                    if !modifiers.command =>
-                {
-                    let n = match key {
-                        Key::Num1 => 1,
-                        Key::Num2 => 2,
-                        Key::Num3 => 3,
-                        Key::Num4 => 4,
-                        Key::Num5 => 5,
-                        _ => 0,
-                    };
+                Key::M if free && ready && !self.before => {
+                    self.tool(if modifiers.shift { "radial" } else { "linear" }, None);
+                }
+                Key::O if free && ready && !self.before => {
+                    self.mk.overlay = !self.mk.overlay;
+                    self.dirty = true;
+                }
+                Key::H if free && ready && !self.before && self.mk.sel.is_some() => self.mk.pins = !self.mk.pins,
+                Key::Escape => {
+                    if self.mk.sel.is_some() {
+                        self.mk.sel = None;
+                    } else {
+                        if self.crop_mode {
+                            self.crop_mode = false;
+                            self.crop_drag = None;
+                            self.dirty = true;
+                        }
+                        self.zoom = None;
+                    }
+                }
+                Key::Enter if self.crop_mode => {
+                    self.crop_mode = false;
+                    self.crop_drag = None;
+                    self.dirty = true;
+                }
+                _ if zoom_key => {
+                    if !self.crop_mode {
+                        self.zoom = if self.zoom.is_some() { None } else { Some((0.5, 0.5)) };
+                        self.zk = 1.0;
+                    }
+                }
+                _ if stars.is_some() => {
+                    let n = stars.unwrap_or(0);
                     if let Some(p) = self.list.get_mut(self.cur) {
                         p.rating = Some(n);
                         let p = p.clone();
                         sh.rate(p, n);
-                        sh.say(if n > 0 {
-                            format!("{} saved", "★".repeat(n as usize))
-                        } else {
-                            "Stars cleared".into()
-                        });
+                        sh.say(if n > 0 { format!("{} saved", "★".repeat(n as usize)) } else { "Stars cleared".into() });
+                    }
+                }
+                Key::ArrowRight => self.step(sh, &ctx, 1),
+                Key::ArrowLeft => self.step(sh, &ctx, -1),
+                Key::Home => {
+                    if let Some(&i) = self.visible().first() {
+                        self.go(sh, &ctx, i as isize);
+                    }
+                }
+                Key::End => {
+                    if let Some(&i) = self.visible().last() {
+                        self.go(sh, &ctx, i as isize);
                     }
                 }
                 _ => {}
@@ -925,6 +990,12 @@ impl Develop {
                 if ui.add_enabled_ui(has, |ui| widgets::btn(ui, Some("export"), "Export", widgets::Kind::Primary, true)).inner.on_hover_text("Export JPEG (Ctrl+Shift+E)").clicked() {
                     self.open_export();
                 }
+                if !self.rt.on {
+                    let kind = if self.crop_mode { widgets::Kind::Primary } else { widgets::Kind::Normal };
+                    if ui.add_enabled_ui(has, |ui| widgets::btn(ui, Some("crop"), if self.crop_mode { "Done" } else { "Crop" }, kind, true)).inner.on_hover_text("Crop and straighten (R)").clicked() {
+                        self.toggle_crop(sh);
+                    }
+                }
                 ui.add_space(4.0);
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let tip = if self.before { "Showing before (\\)" } else { "Before / after (\\)" };
@@ -932,10 +1003,10 @@ impl Develop {
                     self.before = !self.before;
                     self.dirty = true;
                 }
-                if ui.add_enabled_ui(!self.redo.is_empty(), |ui| widgets::icon_btn(ui, "redo", "Redo (Ctrl+Y)", false, 32.0, 16.0)).inner.clicked() {
+                if ui.add_enabled_ui(has, |ui| widgets::icon_btn(ui, "redo", "Redo (Ctrl+Y)", false, 32.0, 16.0)).inner.clicked() {
                     self.step_undo(false);
                 }
-                if ui.add_enabled_ui(!self.undo.is_empty(), |ui| widgets::icon_btn(ui, "undo", "Undo (Ctrl+Z)", false, 32.0, 16.0)).inner.clicked() {
+                if ui.add_enabled_ui(has, |ui| widgets::icon_btn(ui, "undo", "Undo (Ctrl+Z)", false, 32.0, 16.0)).inner.clicked() {
                     self.step_undo(true);
                 }
                 ui.add_space(12.0);
@@ -1012,30 +1083,33 @@ impl Develop {
             (area.width() * ppp).round().max(1.0) as u32,
             (area.height() * ppp).round().max(1.0) as u32,
         );
-        let full = [o.frame[0].round().max(1.0), o.frame[1].round().max(1.0)];
+        let geo = flightroom_engine::render::Geometry::new(o.sensor[0], o.sensor[1], o.orientation, o.lens.clone());
+        // Cropping: the whole photo, turned by the straighten angle, a little in from the edges.
+        let crop_view = (self.crop_mode && !self.rt.on).then(|| crop::whole_view(&geo, o.s.crop.as_ref()));
+        let fr = crop_view.unwrap_or_else(|| geo.frame(o.s.crop.as_ref()));
+        let full = [(2.0 * fr.hw).round().max(1.0), (2.0 * fr.hh).round().max(1.0)];
+        let margin = if crop_view.is_some() { (28.0 * ppp).round() as u32 } else { 0 };
+        let (fw, fh) = (vw.saturating_sub(2 * margin).max(1), vh.saturating_sub(2 * margin).max(1));
+        // Fitted: device pixels per developed pixel (never above 100%).
+        let fit_k = (fw as f64 / full[0]).min(fh as f64 / full[1]).min(1.0);
+        if crop_view.is_some() {
+            self.zoom = None;
+        }
         // Where the developed frame sits on the stage, and the upright photo (0-1) in it.
         let frame_rect = match self.zoom {
-            None => {
-                let k = (vw as f64 / full[0]).min(vh as f64 / full[1]).min(1.0);
-                egui::Rect::from_center_size(
-                    area.center(),
-                    egui::vec2((full[0] * k) as f32 / ppp, (full[1] * k) as f32 / ppp),
-                )
-            }
+            None => egui::Rect::from_center_size(
+                area.center(),
+                egui::vec2((full[0] * fit_k) as f32 / ppp, (full[1] * fit_k) as f32 / ppp),
+            ),
             Some((cx, cy)) => {
-                let whole = egui::vec2(full[0] as f32 / ppp, full[1] as f32 / ppp);
+                let whole = egui::vec2((full[0] * self.zk) as f32 / ppp, (full[1] * self.zk) as f32 / ppp);
                 egui::Rect::from_min_size(
-                    egui::pos2(
-                        rect.center().x - cx as f32 * whole.x,
-                        rect.center().y - cy as f32 * whole.y,
-                    ),
+                    egui::pos2(rect.center().x - cx as f32 * whole.x, rect.center().y - cy as f32 * whole.y),
                     whole,
                 )
             }
         };
-        let geo =
-            flightroom_engine::render::Geometry::new(o.sensor[0], o.sensor[1], o.orientation, None);
-        let f2o = geo.frame_to_oriented(&geo.frame(o.s.crop.as_ref()));
+        let f2o = geo.frame_to_oriented(&fr);
         let o2f = flightroom_engine::color::inv3(&f2o);
         let (ow, oh) = (geo.ow, geo.oh);
         let to_screen = |u: f64, v: f64| {
@@ -1052,75 +1126,109 @@ impl Develop {
             (x / ow, y / oh)
         };
         // The spot under the pointer, for the Vectorscope (frame fractions, +y down).
-        self.scope.hover = resp.hover_pos().filter(|q| frame_rect.contains(*q)).map(|q| {
+        self.scope.hover = resp.hover_pos().filter(|q| crop_view.is_none() && frame_rect.contains(*q)).map(|q| {
             [((q.x - frame_rect.left()) / frame_rect.width()), ((q.y - frame_rect.top()) / frame_rect.height())]
         });
         let pct = (frame_rect.width() * ppp / full[0] as f32 * 100.0).round();
         let ready = self.open.as_ref().is_some_and(|o| o.problem.is_none()) && self.shown.is_some();
-        let on_handle = if self.rt.on {
+        let on_handle = if let Some(v) = &crop_view {
+            let k = frame_rect.width() as f64 / full[0];
+            let overlay = self.crop_overlay_cfg.clone();
+            ready && self.crop_overlay(ui, area, &geo, v, k, &overlay)
+        } else if self.rt.on {
             ready && self.rt_stage(ui, &resp, ow, oh, &to_screen, &from_screen)
         } else {
             ready && self.handles(ui, &resp, ow / oh, &to_screen, &from_screen)
         };
+        if !self.rt.on {
+            let keys = self.keys_cfg.clone();
+            widgets::context_menu(&resp, |ui| self.photo_menu(ui, &keys, true));
+        }
         let Some(o) = &self.open else { return };
-        // Zoom in where clicked; drag to move around.
-        if resp.clicked() && !on_handle {
-            match self.zoom {
-                Some(_) => self.zoom = None,
-                None => {
-                    if let (Some(pos), Some(s)) = (resp.interact_pointer_pos(), &self.shown) {
-                        let fr = fit_rect(area, s.full_aspect(full));
-                        let fx = ((pos.x - fr.left()) / fr.width()).clamp(0.0, 1.0) as f64;
-                        let fy = ((pos.y - fr.top()) / fr.height()).clamp(0.0, 1.0) as f64;
-                        let (dx, dy) = (
-                            ((pos.x - rect.center().x) * ppp) as f64,
-                            ((pos.y - rect.center().y) * ppp) as f64,
-                        );
-                        self.zoom = Some((fx - dx / full[0], fy - dy / full[1]));
+        let cur_k = if self.zoom.is_some() { self.zk } else { fit_k };
+        // Zoom: the spot under the pointer stays where it is (3.x zoomTo).
+        let zoom_to = |pos: egui::Pos2, k: f64| -> (f64, f64) {
+            let fx = ((pos.x - frame_rect.left()) / frame_rect.width()) as f64;
+            let fy = ((pos.y - frame_rect.top()) / frame_rect.height()) as f64;
+            (
+                fx - ((pos.x - rect.center().x) * ppp) as f64 / (full[0] * k),
+                fy - ((pos.y - rect.center().y) * ppp) as f64 / (full[1] * k),
+            )
+        };
+        if crop_view.is_none() {
+            // A click zooms to 100% where clicked, or back to fit; drag to move around.
+            if resp.clicked() && !on_handle {
+                match self.zoom {
+                    Some(_) => self.zoom = None,
+                    None => {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            self.zoom = Some(zoom_to(pos, 1.0));
+                            self.zk = 1.0;
+                        }
+                    }
+                }
+            }
+            // The wheel zooms about the pointer, from fitting the screen up to 3200%.
+            // In a browser's pixels: a mouse notch is about 100.
+            let wheel: f32 = if resp.hovered() {
+                ui.input(|i| {
+                    i.events.iter().map(|e| match e {
+                        egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.command => match unit {
+                            egui::MouseWheelUnit::Point => delta.y,
+                            egui::MouseWheelUnit::Line => delta.y * 100.0,
+                            egui::MouseWheelUnit::Page => delta.y * 800.0,
+                        },
+                        _ => 0.0,
+                    }).sum()
+                })
+            } else {
+                0.0
+            };
+            if wheel != 0.0 && !on_handle {
+                if let Some(pos) = resp.hover_pos() {
+                    let next = (cur_k * (wheel as f64 * 0.0015).exp()).clamp(fit_k, 32.0);
+                    if next <= fit_k * 1.001 {
+                        self.zoom = None;
+                    } else {
+                        self.zoom = Some(zoom_to(pos, next));
+                        self.zk = next;
                     }
                 }
             }
         }
+        let zk = self.zk;
         if let Some((cx, cy)) = &mut self.zoom {
             if resp.dragged() && !on_handle {
                 let d = resp.drag_delta();
-                *cx -= (d.x * ppp) as f64 / full[0];
-                *cy -= (d.y * ppp) as f64 / full[1];
+                *cx -= (d.x * ppp) as f64 / (full[0] * zk);
+                *cy -= (d.y * ppp) as f64 / (full[1] * zk);
             }
             let (hx, hy) = (
-                rect.width() as f64 * ppp as f64 / 2.0 / full[0],
-                rect.height() as f64 * ppp as f64 / 2.0 / full[1],
+                rect.width() as f64 * ppp as f64 / 2.0 / (full[0] * zk),
+                rect.height() as f64 * ppp as f64 / 2.0 / (full[1] * zk),
             );
-            *cx = if hx >= 0.5 {
-                0.5
-            } else {
-                cx.clamp(hx, 1.0 - hx)
-            };
-            *cy = if hy >= 0.5 {
-                0.5
-            } else {
-                cy.clamp(hy, 1.0 - hy)
-            };
+            *cx = if hx >= 0.5 { 0.5 } else { cx.clamp(hx, 1.0 - hx) };
+            *cy = if hy >= 0.5 { 0.5 } else { cy.clamp(hy, 1.0 - hy) };
             ctx.set_cursor_icon(if resp.dragged() {
                 egui::CursorIcon::Grabbing
             } else {
                 egui::CursorIcon::Grab
             });
-        } else if resp.hovered() && !on_handle {
+        } else if resp.hovered() && !on_handle && crop_view.is_none() {
             ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
         }
-        // What to draw: the photo fitted, or the part of it at 100% under the stage.
+        // What to draw: the photo fitted, or the part of it under the stage at the zoom.
         let (want, rw, rh) = match self.zoom {
-            None => (Place::Fit, vw, vh),
+            None => (Place::Fit, fw, fh),
             Some((cx, cy)) => {
                 let (sw, sh) = ((rect.width() * ppp) as u32, (rect.height() * ppp) as u32);
-                let tx = (cx * full[0] - sw as f64 / 2.0).max(0.0) as u32;
-                let ty = (cy * full[1] - sh as f64 / 2.0).max(0.0) as u32;
-                (Place::Part { k: 1.0, tx, ty }, sw, sh)
+                let tx = (cx * full[0] * zk - sw as f64 / 2.0).max(0.0) as u32;
+                let ty = (cy * full[1] * zk - sh as f64 / 2.0).max(0.0) as u32;
+                (Place::Part { k: zk, tx, ty }, sw, sh)
             }
         };
         let view = self.mask_view();
-        let key = (rw, rh, want, self.before, view.clone());
+        let key = (rw, rh, want, self.before, view.clone(), self.clip, crop_view);
         if self.dirty || self.sent.as_ref() != Some(&key) {
             self.dirty = false;
             self.sent = Some(key);
@@ -1144,6 +1252,8 @@ impl Develop {
                     h: rh,
                     place: want,
                     view: view.filter(|_| !self.before),
+                    clip: self.clip,
+                    frame: crop_view,
                 });
             }
         }
@@ -1161,16 +1271,13 @@ impl Develop {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         match (s.place, self.zoom) {
             (Place::Fit, None) => {
-                painter.image(
-                    s.tex.id(),
-                    egui::Rect::from_center_size(area.center(), size),
-                    uv,
-                    egui::Color32::WHITE,
-                );
+                // Cropping: placed where the crop frame is worked out from.
+                let at = if crop_view.is_some() { frame_rect } else { egui::Rect::from_center_size(area.center(), size) };
+                painter.image(s.tex.id(), at, uv, egui::Color32::WHITE);
             }
             (Place::Fit, Some((cx, cy))) => {
-                // The fitted picture stretched until the full-size part arrives.
-                let whole = egui::vec2(full[0] as f32 / ppp, full[1] as f32 / ppp);
+                // The fitted picture stretched until the zoomed part arrives.
+                let whole = egui::vec2((full[0] * zk) as f32 / ppp, (full[1] * zk) as f32 / ppp);
                 let at = egui::pos2(
                     rect.center().x - cx as f32 * whole.x,
                     rect.center().y - cy as f32 * whole.y,
@@ -1183,14 +1290,15 @@ impl Develop {
                 );
             }
             (Place::Part { k, tx, ty }, Some((cx, cy))) => {
-                let scale = 1.0 / k as f32 / ppp;
+                // Drawn at another zoom: scaled until the new part arrives.
+                let r = (zk / k) as f32;
                 let at = egui::pos2(
-                    rect.center().x + (tx as f32 - cx as f32 * full[0] as f32) * scale,
-                    rect.center().y + (ty as f32 - cy as f32 * full[1] as f32) * scale,
+                    rect.center().x + (tx as f32 * r - (cx * full[0] * zk) as f32) / ppp,
+                    rect.center().y + (ty as f32 * r - (cy * full[1] * zk) as f32) / ppp,
                 );
                 painter.image(
                     s.tex.id(),
-                    egui::Rect::from_min_size(at, size),
+                    egui::Rect::from_min_size(at, size * r),
                     uv,
                     egui::Color32::WHITE,
                 );
@@ -1229,6 +1337,13 @@ impl Develop {
             let r = egui::Rect::from_min_size(rect.min + egui::vec2(16.0, 12.0), g.size() + egui::vec2(12.0, 4.0));
             painter.rect_filled(r, CornerRadius::same(4), egui::Color32::from_black_alpha(115));
             painter.galley(r.min + egui::vec2(6.0, 2.0), g, TEXT2);
+            if self.clip {
+                let ink = egui::Color32::from_rgb(0xf0, 0xa3, 0xab);
+                let g = painter.layout_no_wrap("Clipping shown (J)".into(), FontId::monospace(11.0), ink);
+                let r = egui::Rect::from_min_size(egui::pos2(r.right() + 12.0, r.top()), g.size() + egui::vec2(12.0, 4.0));
+                painter.rect_filled(r, CornerRadius::same(4), egui::Color32::from_black_alpha(115));
+                painter.galley(r.min + egui::vec2(6.0, 2.0), g, ink);
+            }
         }
         if let Some(pr) = &o.problem {
             let g = painter.layout(pr.clone(), FontId::proportional(13.0), TEXT2, 520.0);
@@ -1244,6 +1359,9 @@ impl Develop {
                 egui::StrokeKind::Inside,
             );
             painter.galley(r.min + egui::vec2(12.0, 8.0), g, TEXT2);
+        }
+        if let Some(v) = &crop_view {
+            self.crop_paint(ui, area, &geo, v, frame_rect.width() as f64 / full[0], &self.crop_overlay_cfg);
         }
         if self.rt.on && !s.before {
             self.rt_overlay(ui, rect, &to_screen, &from_screen);
@@ -1284,11 +1402,15 @@ impl Develop {
         ) {
             let k = key.to_string();
             let wb = key == "temp" || key == "tint";
+            let geo = self.geometry();
             self.change(
                 move |s| {
                     s.set(&k, value);
                     if wb {
                         s.wb = "Custom".into();
+                    }
+                    if let Some(g) = &geo {
+                        Develop::keep_constrained(s, g, &k);
                     }
                 },
                 done,
@@ -1300,12 +1422,16 @@ impl Develop {
         let Some(o) = &self.open else { return };
         let (mut ca, mut lp) = (o.s.remove_ca, o.s.lens_profile);
         crate::widgets::check(ui, &mut ca, "Remove chromatic aberration");
-        crate::widgets::check(ui, &mut lp, "Use the lens's own corrections");
+        crate::widgets::check(ui, &mut lp, "Enable profile corrections");
         if ca != o.s.remove_ca || lp != o.s.lens_profile {
+            let geo = self.geometry();
             self.change(
-                |s| {
+                move |s| {
                     s.remove_ca = ca;
                     s.lens_profile = lp;
+                    if let Some(g) = &geo {
+                        Develop::keep_constrained(s, g, "lensProfile");
+                    }
                 },
                 true,
             );
@@ -1509,13 +1635,14 @@ impl Develop {
                 cells.push(resp);
             }
         });
-        for r in &cells {
-            r.context_menu(|ui| self.strip_menu(ui));
-        }
         // A right-click outside the picked photos makes that photo the current one first.
         if let Some(k) = menu_on.filter(|&k| k != cur && !picked.contains(&self.list[k].id)) {
             self.cp.picked.clear();
             self.go(sh, &ctx, k as isize);
+        }
+        let keys = sh.cfg.keys.clone();
+        for r in &cells {
+            widgets::context_menu(r, |ui| self.photo_menu(ui, &keys, false));
         }
         if let Some((k, m)) = clicked {
             if self.strip_click(k, m) {
@@ -1603,11 +1730,6 @@ impl Develop {
     }
 }
 
-impl Shown {
-    fn full_aspect(&self, full: [f64; 2]) -> f32 {
-        (full[0] / full[1]) as f32
-    }
-}
 
 /// 3.x cull/filter.js inFilter.
 fn in_filter(f: &str, r: i32) -> bool {
@@ -1638,11 +1760,6 @@ const STAR_FILTERS: [(&str, &str); 11] = [
     ("stars:4", "Only ★★★★"),
     ("stars:5", "Only ★★★★★"),
 ];
-
-fn fit_rect(area: egui::Rect, aspect: f32) -> egui::Rect {
-    let s = (area.width() / aspect).min(area.height());
-    egui::Rect::from_center_size(area.center(), egui::vec2(s * aspect, s))
-}
 
 /// The settings each section owns (3.x SECTION_KEYS), for its reset and its "changed" mark.
 fn section_keys(id: &str) -> Vec<String> {

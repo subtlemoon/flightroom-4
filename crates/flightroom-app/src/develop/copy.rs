@@ -102,7 +102,7 @@ fn value_of(s: &Settings, k: &str) -> Option<Value> {
         "curveR" => curve(1),
         "curveG" => curve(2),
         "curveB" => curve(3),
-        "crop" => s.crop.map_or(Value::Null, |c| json!({ "left": c.left, "top": c.top, "right": c.right, "bottom": c.bottom, "angle": c.angle })),
+        "crop" => s.crop.map_or(Value::Null, |c| json!({ "left": c.left, "top": c.top, "right": c.right, "bottom": c.bottom, "angle": c.angle, "aspect": c.aspect })),
         "masks" => Value::Array(s.masks.clone()),
         "masksOwned" => json!(s.masks_owned),
         _ => json!(*s.n.get(k)?),

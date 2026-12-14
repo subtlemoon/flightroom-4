@@ -116,6 +116,8 @@ pub struct Config {
     /// The profile new photos start with (3.x flightroom-last-profile): the one last picked; "" = not set yet.
     pub start_profile_dev: String,
     pub overlay_open: bool,
+    /// The crop tool's thirds grid (3.x flightroom-crop-overlay): "always" | "auto" | "never".
+    pub crop_overlay: String,
 }
 
 impl Default for Config {
@@ -151,6 +153,7 @@ impl Default for Config {
             presets_open: true,
             start_profile_dev: String::new(),
             overlay_open: false,
+            crop_overlay: "always".into(),
         }
     }
 }
