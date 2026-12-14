@@ -674,3 +674,139 @@ pub fn view_head(ui: &mut Ui, eyebrow: &str, title: &str) {
 }
 
 pub const NONE: Color32 = Color32::TRANSPARENT;
+
+// ── Dialogs, fields and status pills (3.x Modal, .search, .field, .status) ──
+
+/// 3.x Modal (ui.jsx): a dimmed backdrop, a --raised box with 16 px corners and
+/// a head (18 px title, ×). Fill it with `modal_body` and `modal_foot`. Answers
+/// false when it should close (×, Esc, a click outside).
+pub fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, content: impl FnOnce(&mut Ui) -> R) -> (bool, R) {
+    let frame = egui::Frame::new()
+        .fill(RAISED)
+        .stroke(Stroke::new(1.0, LINE2))
+        .corner_radius(CornerRadius::same(16))
+        .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(102) });
+    let mut closed = false;
+    let r = egui::Modal::new(egui::Id::new(("fr-modal", id)))
+        .frame(frame)
+        .backdrop_color(Color32::from_rgba_unmultiplied(12, 12, 12, 168))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+            egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 14, top: 14, bottom: 6 }).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(title).font(theme::semibold(18.0)).color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_btn(ui, "x", "Close", false, 32.0, 18.0).clicked() {
+                            closed = true;
+                        }
+                    });
+                });
+            });
+            content(ui)
+        });
+    (!(closed || r.should_close()), r.inner)
+}
+
+/// The middle of a `modal` (.modal-body): 20 px either side, 12 px between rows.
+pub fn modal_body<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .inner_margin(egui::Margin { left: 20, right: 20, top: 8, bottom: 20 })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            body(ui)
+        })
+        .inner
+}
+
+/// The bottom row of a `modal` (.modal-foot): a rule, then the buttons at the right
+/// (add them last first: Save, then Cancel).
+pub fn modal_foot<R>(ui: &mut Ui, foot: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = ui.max_rect();
+    ui.painter().hline(r.x_range(), ui.cursor().top(), Stroke::new(1.0, LINE));
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(20, 12))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), foot).inner
+        })
+        .inner
+}
+
+/// A text box as 3.x's inputs (.field input): --bg-2, a light edge (brighter when typing in it).
+pub fn input(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    input_h(ui, text, hint, width, 36.0)
+}
+
+pub fn input_h(ui: &mut Ui, text: &mut String, hint: &str, width: f32, h: f32) -> Response {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), Sense::hover());
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner = rect.shrink2(egui::vec2(10.0, 0.0));
+    let resp = ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .hint_text(egui::RichText::new(hint).color(FAINT))
+            .frame(egui::Frame::NONE)
+            .vertical_align(egui::Align::Center)
+            .desired_width(inner.width()),
+    );
+    let border = if resp.has_focus() { white(140) } else if resp.hovered() { white(56) } else { LINE2 };
+    ui.painter().set(bg, egui::epaint::RectShape::new(rect, CornerRadius::same(R2), BG2, Stroke::new(1.0, border), egui::StrokeKind::Inside));
+    resp
+}
+
+/// 3.x .search: 36 px, --panel-2, a magnifier, the text box filling the rest.
+pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 36.0), Sense::hover());
+    let bg = ui.painter().add(egui::Shape::Noop);
+    theme::icon("search", 16.0, MUTED).paint_at(ui, egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), egui::vec2(16.0, 16.0)));
+    let inner = egui::Rect::from_min_max(egui::pos2(rect.left() + 36.0, rect.top()), egui::pos2(rect.right() - 10.0, rect.bottom()));
+    let resp = ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .hint_text(egui::RichText::new(hint).color(MUTED))
+            .frame(egui::Frame::NONE)
+            .vertical_align(egui::Align::Center)
+            .desired_width(inner.width()),
+    );
+    let border = if resp.has_focus() { white(140) } else { LINE };
+    ui.painter().set(bg, egui::epaint::RectShape::new(rect, CornerRadius::same(R2), PANEL2, Stroke::new(1.0, border), egui::StrokeKind::Inside));
+    resp
+}
+
+/// A form field's label (.field > span): 12 px muted.
+pub fn field_label(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).size(12.0).color(MUTED));
+}
+
+/// A level's pill (3.x Status): a round coloured dot with its mark, the text in the level's colour on a tint of it.
+pub fn status_pill(ui: &mut Ui, color: Color32, mark: &str, text: &str, small: bool) -> Response {
+    let (h, size, dot) = if small { (20.0, 12.0, 16.0) } else { (24.0, 13.0, 16.0) };
+    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), color);
+    let w = if text.is_empty() { dot } else { (if small { 2.0 } else { 4.0 }) + dot + 6.0 + g.size().x + if small { 8.0 } else { 10.0 } };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+    let p = ui.painter();
+    if !text.is_empty() {
+        p.rect_filled(rect, CornerRadius::same((h / 2.0) as u8), color.gamma_multiply(0.12));
+    }
+    let c = egui::pos2(rect.left() + if text.is_empty() { dot / 2.0 } else { (if small { 2.0 } else { 4.0 }) + dot / 2.0 }, rect.center().y);
+    p.circle_filled(c, dot / 2.0, color);
+    p.text(c, Align2::CENTER_CENTER, mark, theme::semibold(10.0), ACCENT_INK);
+    if !text.is_empty() {
+        p.galley(egui::pos2(c.x + dot / 2.0 + 6.0, rect.center().y - g.size().y / 2.0), g, color);
+    }
+    resp
+}
+
+/// The square behind a gear item's icon (.gear-icon): --panel-2 with a faint inner edge.
+pub fn icon_tile(ui: &Ui, rect: egui::Rect, icon: &str, icon_size: f32, radius: u8) {
+    ui.painter().rect(rect, CornerRadius::same(radius), PANEL2, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    theme::icon(icon, icon_size, TEXT2).paint_at(ui, egui::Rect::from_center_size(rect.center(), egui::vec2(icon_size, icon_size)));
+}
+
+/// Text cut to a width with an ellipsis (CSS text-overflow: ellipsis).
+pub fn ellipsize(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    ui.painter().layout_job(job)
+}
