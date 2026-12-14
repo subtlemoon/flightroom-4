@@ -383,7 +383,7 @@ pub const NOISE_BINS: usize = 8;
 const NOISE_LO: f64 = -10.0;
 const NOISE_STEP: f64 = 1.25;
 
-fn f16_table() -> &'static [f32] {
+pub(crate) fn f16_table() -> &'static [f32] {
     use std::sync::OnceLock;
     static T: OnceLock<Vec<f32>> = OnceLock::new();
     T.get_or_init(|| (0..65536u32).map(|h| half::f16::from_bits(h as u16).to_f32()).collect())

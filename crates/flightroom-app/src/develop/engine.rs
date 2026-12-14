@@ -81,6 +81,8 @@ pub enum Job {
     SaveDoc { id: String, s: Box<Settings> },
     /// A developed picture (full size, uncropped settings as given) as a new Retouch document.
     ToDocument { id: String, s: Box<Settings>, name: String },
+    /// Auto white balance, Auto tone or the white balance selector, worked out from the photo.
+    Auto { id: String, s: Box<Settings>, what: Auto },
     /// Away from Develop for a while: lets go of the photo and the pictures made for it.
     Release,
     /// AI Denoise finished (from its own thread).
@@ -89,6 +91,14 @@ pub enum Job {
         data: Option<Arc<Vec<u16>>>,
         err: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Auto {
+    Wb,
+    Tone,
+    /// The white balance selector at this point of the frame (-1..1, +y down).
+    Pick([f64; 2]),
 }
 
 pub struct Opened {
@@ -118,6 +128,8 @@ pub struct Opened {
 }
 
 pub enum Done {
+    /// What Auto (or the selector) sets, or a note when it can't.
+    Auto { id: String, set: Vec<(&'static str, f64)>, wb: Option<&'static str>, err: Option<String> },
     /// A Retouch document saved (or why not).
     SavedDoc { id: String, err: Option<String> },
     /// A new Retouch document made from the photo (its path, or why not).
@@ -216,6 +228,8 @@ struct Photo {
     /// The AI Denoise result, once it's wanted, and how much of it is in the overview now.
     denoised: Option<Arc<Vec<u16>>>,
     dn_shown: f64,
+    /// The overview's camera colours, small (Auto, the white balance selector).
+    grid: Option<flightroom_engine::auto::Grid>,
 }
 
 /// Where AI Denoise results go (4.0's own folder) and are looked for (3.x's too).
@@ -252,11 +266,13 @@ impl Photo {
             .filter(|_| dn > 0.0)
             .map(|d| (d.as_slice(), dn as f32 / 100.0));
         let (w, h, data) = self.raw.overview(2048, d);
-        Some(Source {
+        let src = Source {
             w: w as u32,
             h: h as u32,
             data,
-        })
+        };
+        self.grid = Some(flightroom_engine::auto::sample_grid(&src, 320));
+        Some(src)
     }
 }
 
@@ -401,6 +417,13 @@ fn run(
         }
         for j in rest {
             match j {
+                Job::Auto { id, s, what } => {
+                    let Some(p) = photo.as_ref().filter(|p| p.id == id) else {
+                        continue;
+                    };
+                    let _ = done.send(auto(p, &s, what));
+                    ctx.request_repaint();
+                }
                 Job::Release => {
                     photo = None;
                     last_part = None;
@@ -731,6 +754,7 @@ fn open_photo(
         geo,
         denoised: None,
         dn_shown: -1.0,
+        grid: None,
     };
     let src = p
         .source(settings.g("aiDenoise"), dirs)
@@ -861,6 +885,32 @@ fn flat_with(ren: &mut Renderer, p: &Photo, s: &Settings, edge: Option<u32>, lay
 }
 
 #[allow(clippy::type_complexity)]
+/// 3.x autoWb, pick (wbFrom) and autoTone.
+fn auto(p: &Photo, s: &Settings, what: Auto) -> Done {
+    use flightroom_engine::auto::{auto_tone, wb_from};
+    let id = p.id.clone();
+    let Some(g) = &p.grid else {
+        return Done::Auto { id, set: vec![], wb: None, err: None };
+    };
+    if what == Auto::Tone {
+        let set = g.stats(&p.info, s).map(|st| auto_tone(&p.info, s, &st).to_vec()).unwrap_or_default();
+        return Done::Auto { id, set, wb: None, err: None };
+    }
+    let (cam, name) = match what {
+        Auto::Pick([fx, fy]) => {
+            let f = p.geo.frame(s.crop.as_ref());
+            let [ox, oy] = flightroom_engine::render::ap(&p.geo.frame_to_oriented(&f), fx, fy);
+            let [u, w] = flightroom_engine::render::source_map(&p.geo, s)(ox, oy);
+            (g.at(u, w), "Custom")
+        }
+        _ => (g.average(), "Auto"),
+    };
+    match wb_from(&p.info, &s.profile, cam) {
+        Some((temp, tint)) => Done::Auto { id, set: vec![("temp", temp), ("tint", tint)], wb: Some(name), err: None },
+        None => Done::Auto { id, set: vec![], wb: None, err: Some("Pick a spot that isn't pure black or clipped".into()) },
+    }
+}
+
 fn draw_view(
     ren: &mut Renderer,
     p: &Photo,

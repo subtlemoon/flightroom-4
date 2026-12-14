@@ -227,6 +227,16 @@ impl Develop {
             ui.close();
         }
         ui.separator();
+        let auto = ready && !self.rt.on;
+        if ui.add_enabled(auto, egui::Button::new("Auto tone")).clicked() {
+            self.auto(super::engine::Auto::Tone);
+            ui.close();
+        }
+        if ui.add_enabled(auto, egui::Button::new("Auto white balance")).clicked() {
+            self.auto(super::engine::Auto::Wb);
+            ui.close();
+        }
+        ui.separator();
         let label = if n > 1 { format!("Apply preset to {n} photos") } else { "Apply preset".into() };
         ui.add_enabled_ui(ready, |ui| {
             ui.menu_button(label, |ui| {

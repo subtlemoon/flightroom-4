@@ -130,6 +130,8 @@ pub struct Develop {
     before: bool,
     curve_ch: usize,
     curve_drag: Option<usize>,
+    /// The white balance selector (W) is on: a click on the photo sets the white balance.
+    pub(super) picking: bool,
     undo: Vec<Settings>,
     redo: Vec<Settings>,
     /// The settings at the start of a drag (one undo step for the whole drag).
@@ -176,6 +178,7 @@ impl Develop {
             before: false,
             curve_ch: 0,
             curve_drag: None,
+            picking: false,
             undo: Vec::new(),
             redo: Vec::new(),
             drag_start: None,
@@ -404,6 +407,25 @@ impl Develop {
             match m {
                 Done::Saw { .. } | Done::GradeStep { .. } | Done::Graded { .. } | Done::GradeFailed { .. } => {}
                 Done::Graphics(name) => self.graphics = name,
+                Done::Auto { id, set, wb, err } => {
+                    if self.open.as_ref().is_some_and(|o| o.id == id) {
+                        if let Some(e) = err {
+                            sh.say(e);
+                        } else if !set.is_empty() {
+                            self.change(
+                                move |s| {
+                                    for (k, v) in set {
+                                        s.set(k, v);
+                                    }
+                                    if let Some(w) = wb {
+                                        s.wb = w.into();
+                                    }
+                                },
+                                true,
+                            );
+                        }
+                    }
+                }
                 Done::Picture { id, pic, want } => self.rt_picture(id, pic, want),
                 Done::SavedDoc { id, err } => {
                     self.doc_saving = false;
@@ -816,7 +838,9 @@ impl Develop {
                 }
                 Key::H if !modifiers.command => self.mk.pins = !self.mk.pins,
                 Key::G if !modifiers.command => self.to_cull(sh),
+                Key::Escape if self.picking => self.picking = false,
                 Key::Escape if self.mk.sel.is_some() => self.mk.sel = None,
+                Key::W if !modifiers.command && self.open.is_some() => self.picking = !self.picking,
                 Key::Backslash => {
                     self.before = !self.before;
                     self.dirty = true;
@@ -1057,14 +1081,26 @@ impl Develop {
         });
         let pct = (frame_rect.width() * ppp / full[0] as f32 * 100.0).round();
         let ready = self.open.as_ref().is_some_and(|o| o.problem.is_none()) && self.shown.is_some();
-        let on_handle = if self.rt.on {
+        let picking = self.picking && ready;
+        let on_handle = if picking {
+            false
+        } else if self.rt.on {
             ready && self.rt_stage(ui, &resp, ow, oh, &to_screen, &from_screen)
         } else {
             ready && self.handles(ui, &resp, ow / oh, &to_screen, &from_screen)
         };
+        // The white balance selector: the camera colour where clicked.
+        if picking && resp.clicked() {
+            if let Some(q) = resp.interact_pointer_pos() {
+                let fx = ((q.x - frame_rect.left()) / frame_rect.width()) as f64 * 2.0 - 1.0;
+                let fy = ((q.y - frame_rect.top()) / frame_rect.height()) as f64 * 2.0 - 1.0;
+                self.picking = false;
+                self.auto(engine::Auto::Pick([fx, fy]));
+            }
+        }
         let Some(o) = &self.open else { return };
         // Zoom in where clicked; drag to move around.
-        if resp.clicked() && !on_handle {
+        if resp.clicked() && !on_handle && !picking {
             match self.zoom {
                 Some(_) => self.zoom = None,
                 None => {
@@ -1108,6 +1144,9 @@ impl Develop {
             });
         } else if resp.hovered() && !on_handle {
             ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
+        }
+        if picking && resp.hovered() && !resp.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         // What to draw: the photo fitted, or the part of it at 100% under the stage.
         let (want, rw, rh) = match self.zoom {
@@ -1245,8 +1284,26 @@ impl Develop {
             );
             painter.galley(r.min + egui::vec2(12.0, 8.0), g, TEXT2);
         }
+        if self.picking {
+            // 3.x .dev-pick-tip.
+            let g = painter.layout_no_wrap("Click something white or grey to set the white balance (Esc to cancel)".into(), FontId::proportional(12.0), TEXT);
+            let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 12.0 + g.size().y / 2.0 + 6.0), g.size() + egui::vec2(20.0, 12.0));
+            painter.rect(r, CornerRadius::same(R), egui::Color32::from_rgba_unmultiplied(28, 28, 28, 230), Stroke::new(1.0, LINE2), egui::StrokeKind::Inside);
+            painter.galley(r.min + egui::vec2(10.0, 6.0), g, TEXT);
+        }
         if self.rt.on && !s.before {
             self.rt_overlay(ui, rect, &to_screen, &from_screen);
+        }
+    }
+
+    /// Auto white balance, Auto tone or the selector's pick, worked out on the engine's thread.
+    pub(super) fn auto(&mut self, what: engine::Auto) {
+        let Some(o) = &self.open else { return };
+        if o.problem.is_some() || self.shown.is_none() {
+            return;
+        }
+        if let Some(e) = &self.engine {
+            e.send(Job::Auto { id: o.id.clone(), s: Box::new(o.s.clone()), what });
         }
     }
 

@@ -263,6 +263,28 @@ pub fn render_white(info: &Info, s: &Settings, r: Option<&Rendering>) -> [f64; 2
     temp_tint_to_xy(t.temp, t.tint)
 }
 
+/// Temp and Tint that render camera colour `neutral` as grey (the white balance
+/// selector, Auto): undoes the softening, so the spot picked really comes out neutral.
+pub fn temp_tint_for(info: &Info, profile: &str, neutral: [f64; 3]) -> TempTint {
+    let t = xy_to_temp_tint(neutral_to_xy(&info.matrices, neutral));
+    let shot = if soft_wb(adobe_rendering(info, profile).as_ref()) { as_shot_tt(info) } else { None };
+    match shot {
+        Some(shot) => between(shot, t, 1.0 / BUILT_IN_WB),
+        None => t,
+    }
+}
+
+/// The exposure Auto tone aims with (3.x lookFor's `auto`, else its exposure).
+pub fn auto_exposure(info: &Info, s: &Settings) -> f64 {
+    if info.rendered {
+        return 0.0;
+    }
+    match adobe_rendering(info, &s.profile) {
+        Some(r) => 1.05 + r.exposure - profile::BASELINE_EXPOSURE,
+        None => look_for(info, s).exposure,
+    }
+}
+
 /// Multipliers, camera RGB -> linear sRGB, and how the profile's illuminants mix.
 pub fn camera_transform(info: &Info, s: &Settings) -> ([f64; 3], M3, f64) {
     let r = adobe_rendering(info, &s.profile);
