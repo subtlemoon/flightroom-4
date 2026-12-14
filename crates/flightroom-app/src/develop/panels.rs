@@ -291,7 +291,10 @@ pub fn slider_ex(ui: &mut Ui, id: &str, label: &str, value: f64, min: f64, max: 
     let a = if enabled { 1.0 } else { 0.45 };
     if !label.is_empty() {
         let lc = if hot && enabled { TEXT } else { egui::Color32::from_rgb(0xb4, 0xb4, 0xb4) };
-        let g = p.layout(label.to_string(), FontId::proportional(12.0), lc.gamma_multiply(a), label_w);
+        // One line, cut with an ellipsis (3.x .dev-slider-label).
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::proportional(12.0), lc.gamma_multiply(a));
+        job.wrap = egui::text::TextWrapping { max_width: label_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.fonts_mut(|f| f.layout_job(job));
         p.galley(egui::pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, lc);
     }
     let lmin = min.max(1e-9);

@@ -79,6 +79,11 @@ impl Develop {
                     ui.label(egui::RichText::new(p).size(12.0).color(theme::WARN));
                 }
 
+                // A mask selected: its settings in place of the sections (3.x Panel `override`).
+                if self.mk.on {
+                    ui.add_enabled_ui(enabled, |ui| self.mask_adjust(ui));
+                    return;
+                }
                 // AI grade (open unless closed).
                 let mood = !open.iter().any(|s| s == "-mood");
                 let (toggle, _, _) = panels::header(ui, "AI grade", mood, false);

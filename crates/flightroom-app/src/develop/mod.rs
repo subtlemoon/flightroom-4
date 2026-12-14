@@ -13,6 +13,7 @@ mod psdlayers;
 pub mod psdsave;
 mod retouch;
 mod rtmenu;
+mod maskadjust;
 mod rpanel;
 mod scope;
 mod tonecurve;
@@ -152,6 +153,8 @@ pub struct Develop {
     curve_drag: Option<usize>,
     /// The white balance selector (W) is on: a click on the photo sets the white balance.
     pub(super) picking: bool,
+    /// The shown picture's pixels while Point Color samples from it.
+    shown_px: Option<(u32, u32, Vec<u8>, Place)>,
     undo: Vec<Settings>,
     redo: Vec<Settings>,
     /// The settings at the start of a drag (one undo step for the whole drag).
@@ -170,7 +173,7 @@ pub struct Develop {
     /// The Stars… filter (3.x cull filter values: all, rated, unrated, stars:N+, stars:N).
     filter: String,
     scroll_strip: bool,
-    mk: masking::Masking,
+    pub(crate) mk: masking::Masking,
     /// AI Denoise running: tiles done, of how many, since when.
     dn_run: Option<(usize, usize, Instant)>,
     /// Its download just finished: start it.
@@ -211,6 +214,7 @@ impl Develop {
             menu_act: None,
             curve_drag: None,
             picking: false,
+            shown_px: None,
             undo: Vec::new(),
             redo: Vec::new(),
             drag_start: None,
@@ -542,6 +546,7 @@ impl Develop {
                     if place == Place::Fit {
                         self.set_preview(&ctx, &rgba, w as usize, h as usize);
                     }
+                    self.shown_px = self.mk.sampling.then(|| (w, h, rgba.clone(), place));
                     let before = self.sent.as_ref().is_some_and(|s| s.3);
                     match &mut self.shown {
                         Some(s) if s.size == [w, h] => {
@@ -774,9 +779,6 @@ impl Develop {
                 .show(ui, |ui| {
                     if self.rt.on {
                         self.rt_panel(ui);
-                    } else if self.mk.on {
-                        egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 0 }).show(ui, |ui| self.histogram_ui(ui));
-                        self.mask_adjust(ui);
                     } else {
                         self.panel(ui, sh);
                     }
@@ -889,6 +891,24 @@ impl Develop {
                 Key::Y if modifiers.command => self.step_undo(false),
                 Key::A if modifiers.command => self.pick_all(),
                 Key::Escape if self.picking => self.picking = false,
+                Key::Escape if self.mk.sampling => {
+                    self.mk.sampling = false;
+                    self.shown_px = None;
+                }
+                Key::Delete if self.mk.sel.is_some() && !self.rt.on => {
+                    if let Some((mid, _)) = self.mk.sel.take() {
+                        self.edit_masks(move |ms| ms.retain(|x| x["id"].as_str() != Some(&mid)), true);
+                    }
+                }
+                // Masks: K brush; [ ] the brush size.
+                Key::K if free && ready && !self.before && !modifiers.command => {
+                    self.tool("brush", None);
+                }
+                Key::OpenBracket | Key::CloseBracket if free && self.mk.sel.is_some() && self.sel_part_type().as_deref() == Some("brush") => {
+                    let d = if key == Key::CloseBracket { 5.0 } else { -5.0 };
+                    self.mk.brush.size = (self.mk.brush.size + d).clamp(1.0, 100.0);
+                    masking::keep("brush.json", &self.mk.brush);
+                }
                 Key::W if !modifiers.command && !modifiers.alt && self.open.is_some() => self.picking = !self.picking,
                 Key::Escape if !self.cp.picked.is_empty() => self.cp.picked.clear(),
                 _ if modifiers.command || modifiers.alt => {}
@@ -1179,7 +1199,7 @@ impl Develop {
         });
         let pct = (frame_rect.width() * ppp / full[0] as f32 * 100.0).round();
         let ready = self.open.as_ref().is_some_and(|o| o.problem.is_none()) && self.shown.is_some();
-        let picking = self.picking && ready;
+        let picking = (self.picking || self.mk.sampling) && ready;
         let on_handle = if picking {
             false
         } else if let Some(v) = &crop_view {
@@ -1191,8 +1211,35 @@ impl Develop {
         } else {
             ready && self.handles(ui, &resp, ow / oh, &to_screen, &from_screen)
         };
+        // Point Color: the colour where clicked (3.x pickPoint, 3x3 of the shown picture).
+        if self.mk.sampling && ready && resp.clicked() {
+            if let (Some(q), Some((w, h, px, place))) = (resp.interact_pointer_pos(), self.shown_px.as_ref()) {
+                let fx = ((q.x - frame_rect.left()) / frame_rect.width()) as f64;
+                let fy = ((q.y - frame_rect.top()) / frame_rect.height()) as f64;
+                let (x, y) = match *place {
+                    Place::Fit => (fx * *w as f64, fy * *h as f64),
+                    Place::Part { k, tx, ty } => (fx * full[0] * k - tx as f64, fy * full[1] * k - ty as f64),
+                };
+                if (0.0..*w as f64).contains(&x) && (0.0..*h as f64).contains(&y) && *w >= 3 && *h >= 3 {
+                    let x0 = (x as i64 - 1).clamp(0, *w as i64 - 3) as usize;
+                    let y0 = (y as i64 - 1).clamp(0, *h as i64 - 3) as usize;
+                    let mut c = [0.0f64; 3];
+                    for j in 0..3 {
+                        for i in 0..3 {
+                            let at = ((y0 + j) * *w as usize + x0 + i) * 4;
+                            for (k, ck) in c.iter_mut().enumerate() {
+                                *ck += px[at + k] as f64 / 255.0 / 9.0;
+                            }
+                        }
+                    }
+                    self.pick_point(c);
+                }
+            }
+            self.mk.sampling = false;
+            self.shown_px = None;
+        }
         // The white balance selector: the camera colour where clicked.
-        if picking && resp.clicked() {
+        if picking && self.picking && resp.clicked() {
             if let Some(q) = resp.interact_pointer_pos() {
                 let fx = ((q.x - frame_rect.left()) / frame_rect.width()) as f64 * 2.0 - 1.0;
                 let fy = ((q.y - frame_rect.top()) / frame_rect.height()) as f64 * 2.0 - 1.0;
@@ -1431,9 +1478,10 @@ impl Develop {
             );
             painter.galley(r.min + egui::vec2(12.0, 8.0), g, TEXT2);
         }
-        if self.picking {
+        if self.picking || self.mk.sampling {
             // 3.x .dev-pick-tip.
-            let g = painter.layout_no_wrap("Click something white or grey to set the white balance (Esc to cancel)".into(), FontId::proportional(12.0), TEXT);
+            let tip = if self.picking { "Click something white or grey to set the white balance (Esc to cancel)" } else { "Click a colour in the photo to change it with Point Color (Esc to cancel)" };
+            let g = painter.layout_no_wrap(tip.into(), FontId::proportional(12.0), TEXT);
             let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 12.0 + g.size().y / 2.0 + 6.0), g.size() + egui::vec2(20.0, 12.0));
             painter.rect(r, CornerRadius::same(R), egui::Color32::from_rgba_unmultiplied(28, 28, 28, 230), Stroke::new(1.0, LINE2), egui::StrokeKind::Inside);
             painter.galley(r.min + egui::vec2(10.0, 6.0), g, TEXT);

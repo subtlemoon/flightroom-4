@@ -1576,25 +1576,66 @@ mod shots {
                     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
                     h.step();
                 };
+                let drag = |h: &mut egui_kittest::Harness<'_, App>, pts: &[egui::Pos2]| {
+                    h.event(egui::Event::PointerMoved(pts[0]));
+                    h.step();
+                    h.event(egui::Event::PointerButton { pos: pts[0], button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                    h.step();
+                    for q in &pts[1..] {
+                        h.event(egui::Event::PointerMoved(*q));
+                        h.step();
+                    }
+                    let end = *pts.last().unwrap();
+                    h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+                    h.step();
+                };
+                {
+                    let o = &mut h.state_mut().develop.mk.opts;
+                    for k in ["tone", "color", "point", "curve", "effects", "detail"] {
+                        o.open.insert(k.into(), true);
+                    }
+                }
                 click(&mut h, egui::pos2(179.0, 366.0));
                 quick(&mut h);
                 save(&mut h, "mask-menu");
-                click(&mut h, egui::pos2(140.0, 607.0));
+                h.key_press(egui::Key::Escape);
+                quick(&mut h);
+                // M: a linear gradient, drawn by dragging on the photo.
+                h.key_press(egui::Key::M);
+                quick(&mut h);
+                h.event(egui::Event::PointerMoved(egui::pos2(1450.0, 500.0)));
+                for _ in 0..20 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 200.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
+                quick(&mut h);
+                save(&mut h, "mask-panel");
+                let line: Vec<egui::Pos2> = (0..=8).map(|i| egui::pos2(800.0, 300.0 + i as f32 * 40.0)).collect();
+                drag(&mut h, &line);
                 settle(&mut h);
                 save(&mut h, "mask-linear");
-                click(&mut h, egui::pos2(264.0, 412.0));
+                // K: a brush; a stroke across the photo, the cursor left over it.
+                h.key_press(egui::Key::K);
                 quick(&mut h);
-                save(&mut h, "mask-dots");
-                click(&mut h, egui::pos2(700.0, 120.0));
+                let stroke: Vec<egui::Pos2> = (0..=12).map(|i| egui::pos2(600.0 + i as f32 * 30.0, 500.0 + (i as f32 * 0.6).sin() * 60.0)).collect();
+                drag(&mut h, &stroke);
+                h.event(egui::Event::PointerMoved(egui::pos2(760.0, 640.0)));
+                settle(&mut h);
+                save(&mut h, "mask-brush");
+                // The right panel scrolled down to the sections.
+                h.event(egui::Event::PointerMoved(egui::pos2(1450.0, 700.0)));
+                for _ in 0..6 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -120.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
                 quick(&mut h);
-                click(&mut h, egui::pos2(109.0, 484.0));
+                save(&mut h, "mask-sections");
+                for _ in 0..8 {
+                    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -120.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
+                    h.step();
+                }
                 quick(&mut h);
-                save(&mut h, "mask-add");
-                click(&mut h, egui::pos2(700.0, 120.0));
-                quick(&mut h);
-                click(&mut h, egui::pos2(221.0, 412.0));
-                quick(&mut h);
-                save(&mut h, "mask-eye");
+                save(&mut h, "mask-sections2");
             }
             if want("develop-curve") {
                 // Tone curve (point mode) and Color grading open, the rest closed.

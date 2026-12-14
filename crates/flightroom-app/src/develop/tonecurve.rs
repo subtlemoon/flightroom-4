@@ -195,10 +195,19 @@ impl Develop {
         let Some(o) = &self.open else { return };
         let s = o.s.clone();
         let pts = s.curves[ch].clone();
+        if let Some((v, done)) = self.curve_edit(ui, ch, pts, &s, read_only, true, "dev-curve") {
+            self.change(move |s| s.curves[ch] = flightroom_engine::params::clean_curve(&v), done);
+        }
+    }
+
+    /// 3.x CurveEditor on any curve (Develop's or a mask's): the new points when changed, and
+    /// whether that's the end of the change. `regions`: the Parametric sliders are shown with it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn curve_edit(&mut self, ui: &mut Ui, ch: usize, pts: Vec<[f64; 2]>, s: &flightroom_engine::params::Settings, read_only: bool, with_regions: bool, salt: &str) -> Option<(Vec<[f64; 2]>, bool)> {
         let side = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
         // The handlers sit on a padded box so the corner points can be grabbed past the edge.
-        let resp = ui.interact(rect.expand(6.0), ui.scope_id().with("dev-curve"), if read_only { Sense::hover() } else { Sense::click_and_drag() });
+        let resp = ui.interact(rect.expand(6.0), ui.scope_id().with(salt), if read_only { Sense::hover() } else { Sense::click_and_drag() });
         let p = ui.painter();
         p.rect(rect, CornerRadius::same(R), WELL, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
         let n = side;
@@ -248,7 +257,7 @@ impl Develop {
         }
         p.extend(egui::Shape::dashed_line(&[rect.left_bottom(), rect.right_top()], Stroke::new(1.0, Color32::from_white_alpha(31)), 3.0, 4.0));
         let curve = luts::point_curve(&pts.iter().map(|[x, y]| [x / 255.0, y / 255.0]).collect::<Vec<_>>());
-        let regions = ch == 0 && PARAMETRIC.iter().any(|(k, d)| s.or(k, *d) != *d);
+        let regions = with_regions && ch == 0 && PARAMETRIC.iter().any(|(k, d)| s.or(k, *d) != *d);
         let line = |f: &dyn Fn(f64) -> f64| -> Vec<Pos2> {
             (0..=118)
                 .map(|i| {
@@ -257,7 +266,7 @@ impl Develop {
                 })
                 .collect()
         };
-        let both = |x: f64| curve.eval(luts::parametric(&s, x));
+        let both = |x: f64| curve.eval(luts::parametric(s, x));
         let plain = |x: f64| curve.eval(x);
         let color = match ch {
             1 => Color32::from_rgb(0xff, 0x6a, 0x6a),
@@ -362,15 +371,13 @@ impl Develop {
         ui.painter().text(foot.left_center(), Align2::LEFT_CENTER, text, FontId::proportional(12.0), MUTED);
         if !read_only {
             let b = Rect::from_center_size(egui::pos2(foot.right() - 13.0, foot.center().y), egui::vec2(26.0, 26.0));
-            let r = ui.interact(b, ui.scope_id().with("dev-curve-reset"), Sense::click()).on_hover_text("Reset to linear");
+            let r = ui.interact(b, ui.scope_id().with((salt, "reset")), Sense::click()).on_hover_text("Reset to linear");
             crate::widgets::paint_icon_btn(ui, b, &r, "reset", false, 13.0, true);
             if r.clicked() {
                 new_pts = Some((LINEAR_CURVE.to_vec(), true));
             }
         }
-        if let Some((v, done)) = new_pts {
-            self.change(move |s| s.curves[ch] = flightroom_engine::params::clean_curve(&v), done);
-        }
+        new_pts
     }
 
     /// Color grading: the view tabs, the wheels (3-Way: Midtones above Shadows and

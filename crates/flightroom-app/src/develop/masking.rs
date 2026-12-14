@@ -9,7 +9,7 @@ use crate::theme::*;
 use crate::widgets;
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui};
 use flightroom_ai::{Ai, Status};
-use flightroom_engine::masks::{adj_of, MAX_MASKS};
+use flightroom_engine::masks::MAX_MASKS;
 use flightroom_engine::render::MaskView;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -35,7 +35,7 @@ pub(super) fn section_toggle(ui: &mut Ui, title: &str, open: &mut bool) -> bool 
 }
 
 /// What each AI tool needs downloaded, and the task the models run.
-const AI_TYPES: [(&str, &str, &str, &str); 6] = [
+pub(super) const AI_TYPES: [(&str, &str, &str, &str); 6] = [
     ("subject", "Subject", "subject", "subject"),
     ("sky", "Sky", "landscape", "landscape"),
     ("background", "Background", "subject", "subject"),
@@ -50,7 +50,8 @@ const FEATURE_LABEL: [(&str, &str); 5] = [
     ("denoise", "AI Denoise"),
     ("grade", "AI grade (vision model)"),
 ];
-const PART_TYPES: [(&str, &str); 3] = [
+pub(super) const PART_TYPES: [(&str, &str); 4] = [
+    ("brush", "Brush"),
     ("linear", "Linear gradient"),
     ("radial", "Radial gradient"),
     ("luminance", "Luminance range"),
@@ -63,7 +64,7 @@ const PERSON_PARTS: [(&str, &str); 5] = [
     ("clothes", "Clothes"),
 ];
 /// Lightroom's effect presets for masks.
-const PRESETS: [(&str, &[(&str, f64)]); 9] = [
+pub(super) const PRESETS: [(&str, &[(&str, f64)]); 9] = [
     ("Burn (Darken)", &[("exposure", -0.3)]),
     ("Dodge (Lighten)", &[("exposure", 0.25)]),
     (
@@ -82,55 +83,6 @@ const PRESETS: [(&str, &[(&str, f64)]); 9] = [
     ("Clarity", &[("clarity", 50.0)]),
     ("Sharpness", &[("sharpness", 50.0)]),
     ("Saturation", &[("saturation", 50.0)]),
-];
-/// The mask sliders by section (masks.js LOCAL_SECTIONS): key, label, min, max, step, decimals.
-type Ls = (&'static str, &'static str, f64, f64, f64, usize);
-const LOCAL_SECTIONS: [(&str, &str, &[Ls]); 4] = [
-    (
-        "tone",
-        "Tone",
-        &[
-            ("exposure", "Exposure", -4.0, 4.0, 0.01, 2),
-            ("contrast", "Contrast", -100.0, 100.0, 1.0, 0),
-            ("highlights", "Highlights", -100.0, 100.0, 1.0, 0),
-            ("shadows", "Shadows", -100.0, 100.0, 1.0, 0),
-            ("whites", "Whites", -100.0, 100.0, 1.0, 0),
-            ("blacks", "Blacks", -100.0, 100.0, 1.0, 0),
-        ],
-    ),
-    (
-        "color",
-        "Color",
-        &[
-            ("temp", "Temp", -100.0, 100.0, 1.0, 0),
-            ("tint", "Tint", -100.0, 100.0, 1.0, 0),
-            ("hue", "Hue", -100.0, 100.0, 1.0, 0),
-            ("saturation", "Saturation", -100.0, 100.0, 1.0, 0),
-        ],
-    ),
-    (
-        "effects",
-        "Effects",
-        &[
-            ("texture", "Texture", -100.0, 100.0, 1.0, 0),
-            ("clarity", "Clarity", -100.0, 100.0, 1.0, 0),
-            ("dehaze", "Dehaze", -100.0, 100.0, 1.0, 0),
-            ("glow", "Glow", -100.0, 100.0, 1.0, 0),
-            ("grain", "Grain", 0.0, 100.0, 1.0, 0),
-            ("grainSize", "Grain size", 0.0, 100.0, 1.0, 0),
-            ("grainRough", "Roughness", 0.0, 100.0, 1.0, 0),
-        ],
-    ),
-    (
-        "detail",
-        "Detail",
-        &[
-            ("sharpness", "Sharpness", -100.0, 100.0, 1.0, 0),
-            ("noise", "Noise Reduction", -100.0, 100.0, 1.0, 0),
-            ("moire", "Moire Reduction", -100.0, 100.0, 1.0, 0),
-            ("defringe", "Defringe", -100.0, 100.0, 1.0, 0),
-        ],
-    ),
 ];
 
 pub enum AiMsg {
@@ -211,6 +163,82 @@ pub struct Masking {
     seq: u32,
     /// Said once the AI is done.
     pub toast: Option<String>,
+    /// The brush (3.x "flightroom-brush") and the mask panel's options ("flightroom-mask-options").
+    pub brush: Brush,
+    pub opts: MaskOpts,
+    /// The mask panel's Curve tab and Color tint pop-up.
+    pub curve_tab: String,
+    pub tint_open: bool,
+    /// Picking a colour for Point Color on the photo.
+    pub sampling: bool,
+    /// Painting (the last pointer spot) or drawing a gradient (where it started, 0-1).
+    pub(super) paint: Option<Pos2>,
+    pub(super) draw: Option<(f64, f64)>,
+    /// A mask being renamed (id, text), the Add / Subtract menu open under a mask.
+    renaming: Option<(String, String)>,
+    part_menu_for: Option<(String, &'static str)>,
+    /// The masks' thumbnails (made from their parts), and decoded AI parts for them.
+    thumbs: HashMap<String, (u64, egui::TextureHandle, Instant)>,
+    thumb_ai: HashMap<String, Arc<Vec<u8>>>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Brush {
+    pub size: f64,
+    pub feather: f64,
+    pub flow: f64,
+    pub erase: bool,
+}
+impl Default for Brush {
+    fn default() -> Self {
+        Brush { size: 20.0, feather: 50.0, flow: 100.0, erase: false }
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MaskOpts {
+    #[serde(rename = "resetAuto")]
+    pub reset_auto: bool,
+    pub open: HashMap<String, bool>,
+    pub visualize: bool,
+}
+impl Default for MaskOpts {
+    fn default() -> Self {
+        MaskOpts { reset_auto: true, open: [("tone".to_string(), true), ("color".to_string(), true)].into(), visualize: false }
+    }
+}
+
+/// A small settings object kept between launches: 4.0's file, or on the first start 3.x's localStorage key.
+fn stored<T: serde::de::DeserializeOwned + serde::Serialize + Default>(file: &str, key3: &str) -> T {
+    let path = crate::config::data_dir().join(file);
+    if let Ok(b) = std::fs::read(&path) {
+        return serde_json::from_slice(&b).unwrap_or_default();
+    }
+    let v: T = if std::env::var("FR4_HOME").is_err() {
+        flightroom_core::webstore::flightroom3_dir()
+            .and_then(|d| flightroom_core::webstore::read(&d, |k| k == key3).ok())
+            .and_then(|m| m.get(key3).cloned())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    } else {
+        T::default()
+    };
+    keep(file, &v);
+    v
+}
+
+pub(super) fn keep<T: serde::Serialize>(file: &str, v: &T) {
+    let _ = std::fs::create_dir_all(crate::config::data_dir());
+    if let Ok(b) = serde_json::to_vec(v) {
+        let _ = flightroom_core::library::atomic_write(&crate::config::data_dir().join(file), &b);
+    }
+}
+
+/// 3.x brushRadius: a fraction of the photo's long edge.
+pub(super) fn brush_radius(b: &Brush) -> f64 {
+    (b.size * 0.0015).max(0.001)
 }
 
 impl Masking {
@@ -237,6 +265,17 @@ impl Masking {
             drag: None,
             seq: 0,
             toast: None,
+            brush: stored("brush.json", "flightroom-brush"),
+            opts: stored("mask-options.json", "flightroom-mask-options"),
+            curve_tab: "curve".into(),
+            tint_open: false,
+            sampling: false,
+            paint: None,
+            draw: None,
+            renaming: None,
+            part_menu_for: None,
+            thumbs: HashMap::new(),
+            thumb_ai: HashMap::new(),
         }
     }
 
@@ -347,23 +386,19 @@ pub(super) fn ai_part(id: String, kind: &str, w: u32, h: u32, data: &[u8], mode:
     json!({ "id": id, "type": "ai", "mode": mode, "kind": kind, "w": w, "h": h, "data": base64::engine::general_purpose::STANDARD.encode(packed) })
 }
 
-fn new_part(id: String, t: &str, mode: &str) -> Value {
+pub(super) fn new_part(id: String, t: &str, mode: &str) -> Value {
     match t {
         "linear" => {
-            json!({ "id": id, "type": "linear", "mode": mode, "x0": 0.5, "y0": 0.3, "x1": 0.5, "y1": 0.7 })
+            json!({ "id": id, "type": "linear", "mode": mode, "x0": 0.5, "y0": 0.3, "x1": 0.5, "y1": 0.7, "placed": false })
         }
         "radial" => {
-            json!({ "id": id, "type": "radial", "mode": mode, "cx": 0.5, "cy": 0.5, "rx": 0.2, "ry": 0.2, "angle": 0, "feather": 50, "invert": false })
+            json!({ "id": id, "type": "radial", "mode": mode, "cx": 0.5, "cy": 0.5, "rx": 0.2, "ry": 0.2, "angle": 0, "feather": 50, "invert": false, "placed": false })
         }
+        "brush" => json!({ "id": id, "type": "brush", "mode": mode, "strokes": [] }),
         _ => {
             json!({ "id": id, "type": "luminance", "mode": "intersect", "lo": 0, "hi": 50, "smooth": 20 })
         }
     }
-}
-
-fn hue_color(h: f32, a: u8) -> Color32 {
-    let c = egui::ecolor::Hsva::new(h.rem_euclid(1.0), 0.65, 1.0, 1.0).to_srgba_unmultiplied();
-    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
 }
 
 /// The rainbow outline every AI control has (3.x .ai-glow). It only moves while
@@ -433,17 +468,17 @@ pub fn ai_glow(ui: &Ui, slot: egui::layers::ShapeIdx, r: Rect, busy: bool) {
 }
 
 impl Develop {
-    fn masks(&self) -> &[Value] {
+    pub(super) fn masks(&self) -> &[Value] {
         self.open.as_ref().map_or(&[], |o| o.s.masks.as_slice())
     }
 
-    fn sel_mask(&self) -> Option<&Value> {
+    pub(super) fn sel_mask(&self) -> Option<&Value> {
         let (id, _) = self.mk.sel.as_ref()?;
         self.masks().iter().find(|m| m["id"].as_str() == Some(id))
     }
 
     /// Changes the masks (one undo step), marking them as Flightroom's.
-    fn edit_masks(&mut self, f: impl FnOnce(&mut Vec<Value>), done: bool) {
+    pub(super) fn edit_masks(&mut self, f: impl FnOnce(&mut Vec<Value>), done: bool) {
         self.change(
             |s| {
                 f(&mut s.masks);
@@ -453,7 +488,7 @@ impl Develop {
         );
     }
 
-    fn edit_mask(&mut self, id: &str, f: impl FnOnce(&mut Value), done: bool) {
+    pub(super) fn edit_mask(&mut self, id: &str, f: impl FnOnce(&mut Value), done: bool) {
         let id = id.to_string();
         self.edit_masks(
             move |ms| {
@@ -483,12 +518,19 @@ impl Develop {
             .unwrap_or(0);
         let id = self.mk.new_id();
         let pid = part["id"].as_str().unwrap_or("").to_string();
-        let m = json!({ "id": id, "name": name.unwrap_or(format!("Mask {n}")), "amount": 100, "invert": false, "hidden": false, "adj": {}, "parts": [part] });
+        // Without "Reset Sliders Automatically", a new mask starts with the last one's sliders.
+        let last = self.sel_mask().or_else(|| self.masks().last());
+        let adj = match last {
+            Some(l) if !self.mk.opts.reset_auto => l["adj"].clone(),
+            _ => json!({}),
+        };
+        let adj = if adj.is_object() { adj } else { json!({}) };
+        let m = json!({ "id": id, "name": name.unwrap_or(format!("Mask {n}")), "amount": 100, "invert": false, "hidden": false, "adj": adj, "parts": [part] });
         self.edit_masks(move |ms| ms.push(m), true);
         self.mk.sel = Some((id, pid));
     }
 
-    fn add_part(&mut self, mask: &str, part: Value) {
+    pub(super) fn add_part(&mut self, mask: &str, part: Value) {
         let pid = part["id"].as_str().unwrap_or("").to_string();
         self.edit_mask(
             mask,
@@ -839,10 +881,12 @@ impl Develop {
 
     /// What the renderer should show over the photo for the selected mask.
     pub(super) fn mask_view(&self) -> Option<MaskView> {
-        if !self.mk.on || !self.mk.overlay {
+        let m = self.sel_mask()?;
+        // Visualize Range: what Point Color picks, shown even with the overlay off.
+        let point = self.mk.opts.visualize && m["point"].is_object();
+        if !self.mk.on || !(self.mk.overlay || point) {
             return None;
         }
-        let m = self.sel_mask()?;
         let ai = m["parts"]
             .as_array()
             .is_some_and(|ps| ps.iter().any(|p| p["type"] == "ai"));
@@ -853,8 +897,8 @@ impl Develop {
             style: self.mk.ov_style as f64,
             line: self.mk.ov_line,
             ai,
-            point: false,
-            no_overlay: false,
+            point,
+            no_overlay: !self.mk.overlay,
         })
     }
 
@@ -902,7 +946,9 @@ impl Develop {
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let t = |s: &str| egui::RichText::new(s).size(12.0).color(MUTED);
-                            ui.label(t("Change one part of the photo: AI subject or sky, linear "));
+                            ui.label(t("Change one part of the photo: AI subject or sky, brush "));
+                            widgets::kbd(ui, "K");
+                            ui.label(t(", linear "));
                             widgets::kbd(ui, "M");
                             ui.label(t(", radial "));
                             widgets::kbd(ui, "Shift+M");
@@ -1018,54 +1064,38 @@ impl Develop {
     }
 
     /// The AI tools and the shape tools, for a new mask or a mask's Add / Subtract.
+    /// 3.x PartMenu: the AI selections in their glowing group, then the drawn tools.
     fn part_menu(&mut self, ui: &mut Ui, target: Option<(String, String)>) {
-        ui.set_min_width(220.0);
-        ui.label(widgets::faint("AI"));
+        widgets::menu_head(ui, "AI");
         let top = ui.cursor().min;
         for (k, label, _, _) in AI_TYPES {
             if k == "background" && target.is_some() {
                 continue;
             }
-            let text = if k == "people" || k == "landscape" {
-                format!("{label}…")
-            } else {
-                label.to_string()
-            };
-            if ui
-                .add(
-                    egui::Button::image_and_text(crate::theme::icon(k, 15.0, TEXT2), text)
-                        .frame(false),
-                )
-                .clicked()
-            {
-                ui.close();
+            let text = if k == "people" || k == "landscape" { format!("{label}…") } else { label.to_string() };
+            if widgets::Item::new(&text).icon(k).show(ui) {
                 self.run_ai(k, target.clone());
             }
         }
-        let r = Rect::from_min_max(
-            top - egui::vec2(4.0, 2.0),
-            egui::pos2(top.x + ui.min_rect().width() + 4.0, ui.cursor().min.y),
-        );
+        let r = Rect::from_min_max(top, egui::pos2(top.x + ui.min_rect().width(), ui.cursor().min.y));
         ai_ring(ui, r, false);
-        ui.add_space(6.0);
-        ui.label(widgets::faint("Tools"));
+        widgets::menu_head(ui, "Tools");
         for (t, label) in PART_TYPES {
             if t == "luminance" && target.as_ref().is_some_and(|x| x.1 == "subtract") {
                 continue;
             }
-            let text = if t == "luminance" && target.is_some() {
-                "Intersect with luminance range"
-            } else {
-                label
+            let text = if t == "luminance" && target.is_some() { "Intersect with luminance range" } else { label };
+            let key = match t {
+                "brush" => "K",
+                "linear" => "M",
+                "radial" => "Shift+M",
+                _ => "",
             };
-            if ui
-                .add(
-                    egui::Button::image_and_text(crate::theme::icon(t, 15.0, TEXT2), text)
-                        .frame(false),
-                )
-                .clicked()
-            {
-                ui.close();
+            let mut item = widgets::Item::new(text).icon(t);
+            if target.is_none() && !key.is_empty() {
+                item = item.hint(key);
+            }
+            if item.show(ui) {
                 self.tool(t, target.clone());
             }
         }
@@ -1177,339 +1207,376 @@ impl Develop {
         }
     }
 
+    /// 3.x MaskRow: the mask's shape small, its name (double-click renames), its
+    /// buttons; selected, its parts and Add / Subtract.
     fn mask_row(&mut self, ui: &mut Ui, m: &Value, enabled: bool) {
         let id = m["id"].as_str().unwrap_or("").to_string();
         let active = self.mk.sel.as_ref().is_some_and(|s| s.0 == id);
-        let hidden = m["hidden"].as_bool().unwrap_or(false);
-        let fill = if active { SEL } else { Color32::TRANSPARENT };
-        // The row's own click sits under its buttons (registered first), so ⋯, Add,
-        // Subtract and the parts get their clicks; a click elsewhere selects the mask.
-        let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mask-row", &id)).sense(Sense::click()), |ui| {
+        let hidden = truthy(&m["hidden"]);
+        let inverted = truthy(&m["invert"]);
+        let full = self.masks().len() >= MAX_MASKS;
+        let name = m["name"].as_str().unwrap_or("Mask").to_string();
+        let parts: Vec<Value> = m["parts"].as_array().cloned().unwrap_or_default();
+        let mut act: Option<RowAct> = None;
         egui::Frame::new()
-            .fill(fill)
+            .fill(if active { widgets::PANEL2 } else { Color32::TRANSPARENT })
+            .stroke(Stroke::new(1.0, if active { LINE2 } else { Color32::TRANSPARENT }))
             .corner_radius(CornerRadius::same(R))
-            .inner_margin(egui::Margin::symmetric(8, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let name = m["name"].as_str().unwrap_or("Mask");
-                    ui.label(egui::RichText::new(name).size(13.0).color(if hidden {
-                        FAINT
-                    } else {
-                        TEXT
-                    }));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_enabled_ui(enabled, |ui| {
-                            ui.menu_button("⋯", |ui| {
-                                if ui
-                                    .button(if m["invert"].as_bool().unwrap_or(false) {
-                                        "Don't invert"
-                                    } else {
-                                        "Invert"
-                                    })
-                                    .clicked()
-                                {
-                                    self.edit_mask(
-                                        &id,
-                                        |m| {
-                                            m["invert"] =
-                                                json!(!m["invert"].as_bool().unwrap_or(false))
-                                        },
-                                        true,
-                                    );
-                                    ui.close();
+                ui.spacing_mut().item_spacing.y = 2.0;
+                // .mask-row: its click sits under its buttons (registered first).
+                let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mask-row", &id)).sense(Sense::click()), |ui| {
+                    egui::Frame::new().corner_radius(CornerRadius::same(R)).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (tr, _) = ui.allocate_exact_size(egui::vec2(44.0, 30.0), Sense::hover());
+                            self.mask_thumb(ui, tr, m, hidden);
+                            let renaming = self.mk.renaming.as_ref().is_some_and(|r| r.0 == id);
+                            if renaming {
+                                let mut text = self.mk.renaming.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+                                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 90.0).font(egui::FontId::proportional(13.0)));
+                                if !r.has_focus() && !r.lost_focus() {
+                                    r.request_focus();
                                 }
-                                if ui
-                                    .add_enabled(
-                                        self.masks().len() < MAX_MASKS,
-                                        egui::Button::new("Duplicate"),
-                                    )
-                                    .clicked()
-                                {
-                                    let mut copy = m.clone();
-                                    let nid = self.mk.new_id();
-                                    copy["id"] = json!(nid);
-                                    copy["name"] = json!(format!(
-                                        "{} copy",
-                                        m["name"].as_str().unwrap_or("Mask")
-                                    ));
-                                    if let Some(ps) = copy["parts"].as_array_mut() {
-                                        for p in ps.iter_mut() {
-                                            let pid = self.mk.new_id();
-                                            p["id"] = json!(pid);
-                                        }
-                                    }
-                                    let at = id.clone();
-                                    let first =
-                                        copy["parts"][0]["id"].as_str().unwrap_or("").to_string();
-                                    self.edit_masks(
-                                        move |ms| {
-                                            let i = ms
-                                                .iter()
-                                                .position(|x| x["id"].as_str() == Some(&at))
-                                                .map_or(ms.len(), |i| i + 1);
-                                            ms.insert(i, copy);
-                                        },
-                                        true,
-                                    );
-                                    self.mk.sel = Some((nid, first));
-                                    ui.close();
+                                if let Some(x) = self.mk.renaming.as_mut() {
+                                    x.1 = text.clone();
                                 }
-                                if ui.button("Delete mask").clicked() {
-                                    let at = id.clone();
-                                    self.edit_masks(
-                                        move |ms| ms.retain(|x| x["id"].as_str() != Some(&at)),
-                                        true,
-                                    );
-                                    if active {
-                                        self.mk.sel = None;
-                                    }
-                                    ui.close();
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    self.mk.renaming = None;
+                                } else if r.lost_focus() {
+                                    let t = text.trim().to_string();
+                                    act = Some(RowAct::Rename(if t.is_empty() { name.clone() } else { t }));
+                                    self.mk.renaming = None;
                                 }
-                            });
-                            if widgets::icon_toggle(
-                                ui,
-                                if hidden { "eyeOff" } else { "eye" },
-                                if hidden {
-                                    "Show this mask"
-                                } else {
-                                    "Hide this mask"
-                                },
-                                !hidden,
-                            )
-                            .clicked()
-                            {
-                                self.edit_mask(
-                                    &id,
-                                    |m| {
-                                        m["hidden"] = json!(!m["hidden"].as_bool().unwrap_or(false))
-                                    },
-                                    true,
-                                );
+                            } else {
+                                let (nr, nresp) = ui.allocate_exact_size(egui::vec2((ui.available_width() - 88.0).max(20.0), 20.0), Sense::click());
+                                let nresp = nresp.on_hover_text(format!("{name} (double-click to rename)"));
+                                ui.painter().with_clip_rect(nr).text(nr.left_center(), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(13.0), if hidden { FAINT } else { TEXT });
+                                if nresp.double_clicked() {
+                                    self.mk.renaming = Some((id.clone(), name.clone()));
+                                } else if nresp.clicked() {
+                                    act = Some(RowAct::Toggle);
+                                }
                             }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 1.0;
+                                let shown = active || ui.rect_contains_pointer(ui.max_rect().expand2(egui::vec2(200.0, 4.0)));
+                                ui.add_enabled_ui(enabled, |ui| {
+                                    let tiny = |ui: &mut Ui, icon: &str, tip: &str, on: bool| -> bool {
+                                        if !(shown || on) {
+                                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+                                            return false;
+                                        }
+                                        widgets::icon_btn(ui, icon, tip, on, 20.0, 13.0).clicked()
+                                    };
+                                    if tiny(ui, "trash", "Delete mask", false) {
+                                        act = Some(RowAct::Delete);
+                                    }
+                                    if !full && tiny(ui, "copy", "Duplicate", false) {
+                                        act = Some(RowAct::Duplicate(false));
+                                    }
+                                    if tiny(ui, "invert", "Invert", inverted) {
+                                        act = Some(RowAct::Invert);
+                                    }
+                                    if tiny(ui, if hidden { "eyeOff" } else { "eye" }, if hidden { "Turn this mask back on" } else { "Turn this mask off" }, hidden) {
+                                        act = Some(RowAct::Hide);
+                                    }
+                                });
+                            });
                         });
                     });
                 });
+                let resp = row.response;
+                if resp.hovered() && !active {
+                    ui.painter().rect_filled(resp.rect, CornerRadius::same(R), Color32::from_white_alpha(6));
+                }
+                if resp.clicked() {
+                    act = Some(RowAct::Toggle);
+                }
+                if enabled {
+                    widgets::context_menu(&resp, |ui| {
+                        widgets::menu_head(ui, &name);
+                        if widgets::Item::new("Rename…").icon("edit").show(ui) {
+                            self.mk.renaming = Some((id.clone(), name.clone()));
+                        }
+                        if !full && widgets::Item::new("Duplicate").icon("copy").show(ui) {
+                            act = Some(RowAct::Duplicate(false));
+                        }
+                        if !full && widgets::Item::new("Duplicate and invert").icon("invert").show(ui) {
+                            act = Some(RowAct::Duplicate(true));
+                        }
+                        widgets::menu_sep(ui);
+                        if widgets::Item::new("Invert").checked(inverted).show(ui) {
+                            act = Some(RowAct::Invert);
+                        }
+                        if widgets::Item::new(if hidden { "Show mask" } else { "Hide mask" }).icon(if hidden { "eye" } else { "eyeOff" }).show(ui) {
+                            act = Some(RowAct::Hide);
+                        }
+                        if widgets::Item::new("Reset mask sliders").icon("reset").show(ui) {
+                            act = Some(RowAct::ResetSliders);
+                        }
+                        widgets::menu_sep(ui);
+                        if widgets::Item::new("Add to mask").icon("plus").show(ui) {
+                            act = Some(RowAct::Menu("add"));
+                        }
+                        if widgets::Item::new("Subtract from mask").icon("minus").show(ui) {
+                            act = Some(RowAct::Menu("subtract"));
+                        }
+                        widgets::menu_sep(ui);
+                        let mut del = widgets::Item::new("Delete mask").icon("trash").danger();
+                        if active {
+                            del = del.hint("Del");
+                        }
+                        if del.show(ui) {
+                            act = Some(RowAct::Delete);
+                        }
+                    });
+                }
                 if active {
-                    for p in m["parts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-                        let pid = p["id"].as_str().unwrap_or("").to_string();
-                        let on = self.mk.sel.as_ref().is_some_and(|s| s.1 == pid);
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            let mode = match p["mode"].as_str().unwrap_or("add") {
-                                "subtract" => "Subtract · ",
-                                "intersect" => "Intersect · ",
-                                _ => "",
-                            };
-                            let t = egui::RichText::new(format!("{mode}{}", part_label(p)))
-                                .size(12.0)
-                                .color(if on { TEXT } else { MUTED });
-                            if ui.add(egui::Label::new(t).sense(Sense::click())).clicked() {
-                                self.mk.sel = Some((id.clone(), pid.clone()));
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if enabled
-                                        && widgets::icon_button(ui, "x", "Remove this part")
-                                            .clicked()
-                                    {
-                                        let (mid, ppid) = (id.clone(), pid.clone());
-                                        let last =
-                                            m["parts"].as_array().map_or(0, |a| a.len()) <= 1;
-                                        if last {
-                                            self.edit_masks(
-                                                move |ms| {
-                                                    ms.retain(|x| x["id"].as_str() != Some(&mid))
-                                                },
-                                                true,
-                                            );
-                                            self.mk.sel = None;
-                                        } else {
-                                            self.edit_mask(
-                                                &mid,
-                                                move |m| {
-                                                    if let Some(a) = m["parts"].as_array_mut() {
-                                                        a.retain(|x| {
-                                                            x["id"].as_str() != Some(&ppid)
-                                                        });
-                                                    }
-                                                },
-                                                true,
-                                            );
-                                            let next = m["parts"]
-                                                .as_array()
-                                                .and_then(|a| {
-                                                    a.iter()
-                                                        .find(|x| x["id"].as_str() != Some(&pid))
-                                                })
-                                                .and_then(|x| x["id"].as_str())
-                                                .unwrap_or("")
-                                                .to_string();
-                                            self.mk.sel = Some((id.clone(), next));
+                    egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 6, top: 0, bottom: 6 }).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for p in &parts {
+                            self.part_row(ui, &id, p, parts.len(), enabled, &mut act);
+                        }
+                        if enabled {
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (mode, icon, label) in [("add", "plus", "Add"), ("subtract", "minus", "Subtract")] {
+                                    let r = widgets::btn(ui, Some(icon), label, widgets::Kind::Ghost, true);
+                                    let open_now = self.mk.part_menu_for.as_ref().is_some_and(|x| x.0 == id && x.1 == mode);
+                                    if open_now {
+                                        egui::Popup::from_response(&r).open(true).frame(widgets::menu_frame()).gap(4.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                            widgets::menu_style(ui);
+                                            ui.set_min_width(220.0);
+                                            self.part_menu(ui, Some((id.clone(), mode.to_string())));
+                                        });
+                                        if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) && !r.clicked() {
+                                            self.mk.part_menu_for = None;
                                         }
                                     }
-                                },
-                            );
-                        });
-                    }
-                    if enabled {
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            ui.menu_button("Add", |ui| {
-                                self.part_menu(ui, Some((id.clone(), "add".into())))
+                                    if r.clicked() {
+                                        self.mk.part_menu_for = if open_now { None } else { Some((id.clone(), mode)) };
+                                    }
+                                }
                             });
-                            ui.menu_button("Subtract", |ui| {
-                                self.part_menu(ui, Some((id.clone(), "subtract".into())))
-                            });
-                        });
-                    }
+                        }
+                    });
                 }
             });
-        });
-        let resp = row.response;
-        if resp.clicked() && !active {
-            let first = m["parts"][0]["id"].as_str().unwrap_or("").to_string();
-            self.mk.sel = Some((id, first));
+        let Some(act) = act else { return };
+        let first = parts.first().and_then(|p| p["id"].as_str()).unwrap_or("").to_string();
+        match act {
+            RowAct::Toggle => self.mk.sel = if active { None } else { Some((id, first)) },
+            RowAct::Rename(t) => self.edit_mask(&id, move |m| m["name"] = json!(t), true),
+            RowAct::Hide => self.edit_mask(&id, |m| m["hidden"] = json!(!truthy(&m["hidden"])), true),
+            RowAct::Invert => self.edit_mask(&id, |m| m["invert"] = json!(!truthy(&m["invert"])), true),
+            RowAct::ResetSliders => self.edit_mask(&id, |m| {
+                m["adj"] = json!({});
+                m["tint"] = Value::Null;
+                m["point"] = Value::Null;
+                m["curve"] = Value::Null;
+                m["off"] = json!({});
+            }, true),
+            RowAct::Delete => {
+                let at = id.clone();
+                self.edit_masks(move |ms| ms.retain(|x| x["id"].as_str() != Some(&at)), true);
+                if active {
+                    self.mk.sel = None;
+                }
+            }
+            RowAct::Duplicate(invert) => {
+                if full {
+                    return;
+                }
+                let mut copy = m.clone();
+                let nid = self.mk.new_id();
+                copy["id"] = json!(nid);
+                copy["name"] = json!(if invert { format!("{name} inverted") } else { format!("{name} copy") });
+                if invert {
+                    copy["invert"] = json!(!inverted);
+                }
+                if let Some(ps) = copy["parts"].as_array_mut() {
+                    for p in ps.iter_mut() {
+                        let pid = self.mk.new_id();
+                        p["id"] = json!(pid);
+                    }
+                }
+                let at = id.clone();
+                let first = copy["parts"][0]["id"].as_str().unwrap_or("").to_string();
+                self.edit_masks(move |ms| {
+                    let i = ms.iter().position(|x| x["id"].as_str() == Some(&at)).map_or(ms.len(), |i| i + 1);
+                    ms.insert(i, copy);
+                }, true);
+                self.mk.sel = Some((nid, first));
+            }
+            RowAct::Menu(mode) => {
+                self.mk.sel = Some((id.clone(), first));
+                self.mk.part_menu_for = Some((id, mode));
+            }
+            RowAct::SelPart(pid) => self.mk.sel = Some((id, pid)),
+            RowAct::PartMode(pid, mode) => self.set_part(&id, &pid, "mode", json!(mode)),
+            RowAct::PartOutside(pid, on) => self.set_part(&id, &pid, "invert", json!(on)),
+            RowAct::PartDup(pid) => {
+                if let Some(mut p) = parts.iter().find(|p| p["id"].as_str() == Some(&pid)).cloned() {
+                    p["id"] = json!(self.mk.new_id());
+                    self.add_part(&id, p);
+                }
+            }
+            RowAct::PartRemove(pid) => {
+                if parts.len() <= 1 {
+                    let at = id.clone();
+                    self.edit_masks(move |ms| ms.retain(|x| x["id"].as_str() != Some(&at)), true);
+                    self.mk.sel = None;
+                } else {
+                    let p2 = pid.clone();
+                    self.edit_mask(&id, move |m| {
+                        if let Some(a) = m["parts"].as_array_mut() {
+                            a.retain(|x| x["id"].as_str() != Some(&p2));
+                        }
+                    }, true);
+                    if self.mk.sel.as_ref().is_some_and(|s| s.1 == pid) {
+                        let next = parts.iter().find(|x| x["id"].as_str() != Some(&pid)).and_then(|x| x["id"].as_str()).unwrap_or("").to_string();
+                        self.mk.sel = Some((id, next));
+                    }
+                }
+            }
         }
     }
 
-    /// The selected mask's settings (right panel while masking).
-    pub(super) fn mask_adjust(&mut self, ui: &mut Ui) {
-        let Some(m) = self.sel_mask().cloned() else {
-            egui::Frame::new().inner_margin(16).show(ui, |ui| {
-                ui.label(widgets::dim(
-                    "Select a mask on the left to change it, or create one.",
-                ));
-            });
-            return;
-        };
-        let id = m["id"].as_str().unwrap_or("").to_string();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 12 }).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let mut name = m["name"].as_str().unwrap_or("").to_string();
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).font(crate::theme::semibold(15.0)));
-                    if r.changed() {
-                        self.edit_mask(&id, move |m| m["name"] = json!(name), r.lost_focus());
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::icon_button(ui, "refresh", "Reset mask sliders").clicked() {
-                            self.edit_mask(&id, |m| {
-                                m["adj"] = json!({});
-                                m["tint"] = Value::Null;
-                                m["point"] = Value::Null;
-                                m["curve"] = Value::Null;
-                                m["off"] = json!({});
-                            }, true);
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                let preset = PRESETS.iter().find(|(_, a)| {
-                    let mut keys: HashSet<&str> = a.iter().map(|x| x.0).collect();
-                    for (k, _, _, _, _, _) in LOCAL_SECTIONS.iter().flat_map(|s| s.2.iter()) {
-                        if adj_of(&m, k) != def_of(k) {
-                            keys.insert(k);
-                        }
-                    }
-                    keys.iter().all(|k| a.iter().find(|x| x.0 == *k).map_or(def_of(k), |x| x.1) == adj_of(&m, k))
-                });
-                ui.horizontal(|ui| {
-                    ui.label(widgets::dim("Effect"));
-                    crate::widgets::Dd::from_id_salt("mask-preset").width(190.0).selected_text(preset.map_or("Custom", |p| p.0)).show_ui(ui, |ui| {
-                        for (name, a) in PRESETS {
-                            if ui.selectable_label(preset.is_some_and(|p| p.0 == name), name).clicked() {
-                                let adj: serde_json::Map<String, Value> = a.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-                                self.edit_mask(&id, move |m| m["adj"] = Value::Object(adj), true);
-                            }
-                        }
-                    });
-                });
-                let amount = m["amount"].as_f64().unwrap_or(100.0);
-                if let Some(c) = panels::slider(ui, "mask-amount", "Amount", amount, 0.0, 100.0, 100.0, 1.0, 0, false, true) {
-                    self.edit_mask(&id, move |m| m["amount"] = json!(c.value), c.done);
-                }
-                let mut inv = m["invert"].as_bool().unwrap_or(false);
-                if crate::widgets::check(ui, &mut inv, "Invert").changed() {
-                    self.edit_mask(&id, move |m| m["invert"] = json!(inv), true);
-                }
-                // The selected part's own settings.
-                let part = self.mk.sel.as_ref().and_then(|s| m["parts"].as_array()?.iter().find(|p| p["id"].as_str() == Some(&s.1))).cloned();
-                if let Some(p) = part {
-                    let pid = p["id"].as_str().unwrap_or("").to_string();
-                    let set_part = |this: &mut Develop, k: &'static str, v: Value, done: bool| {
-                        let pid = pid.clone();
-                        this.edit_mask(&id, move |m| {
-                            if let Some(x) = m["parts"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"].as_str() == Some(&pid))) {
-                                x[k] = v;
-                            }
-                        }, done);
-                    };
-                    match p["type"].as_str().unwrap_or("") {
-                        "luminance" => {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new("Luminance range").size(12.0).color(MUTED));
-                            for (k, label, d) in [("lo", "From", 0.0), ("hi", "To", 50.0), ("smooth", "Smoothness", 20.0)] {
-                                if let Some(c) = panels::slider(ui, &format!("lum-{k}"), label, p[k].as_f64().unwrap_or(d), 0.0, 100.0, d, 1.0, 0, false, true) {
-                                    set_part(self, k, json!(c.value), c.done);
-                                }
-                            }
-                        }
-                        "radial" => {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new("Radial gradient").size(12.0).color(MUTED));
-                            if let Some(c) = panels::slider(ui, "rad-feather", "Feather", p["feather"].as_f64().unwrap_or(50.0), 0.0, 100.0, 50.0, 1.0, 0, false, true) {
-                                set_part(self, "feather", json!(c.value), c.done);
-                            }
-                            if let Some(c) = panels::slider(ui, "rad-angle", "Angle", p["angle"].as_f64().unwrap_or(0.0), -180.0, 180.0, 0.0, 1.0, 0, false, true) {
-                                set_part(self, "angle", json!(c.value), c.done);
-                            }
-                            let mut pin = p["invert"].as_bool().unwrap_or(false);
-                            if crate::widgets::check(ui, &mut pin, "Outside instead of inside").changed() {
-                                set_part(self, "invert", json!(pin), true);
-                            }
-                            ui.label(widgets::faint("Drag the centre dot to move it and the edge dots to size it."));
-                        }
-                        "linear" => {
-                            ui.add_space(6.0);
-                            ui.label(widgets::faint("Drag the end dots on the photo: full change at the solid one, fading out to the hollow one. The middle dot moves it."));
-                        }
-                        _ => {}
-                    }
-                }
-                for (sec, title, sliders) in LOCAL_SECTIONS {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(title).size(12.0).color(MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let off = m["off"][sec].as_bool().unwrap_or(false);
-                            if widgets::icon_toggle(ui, if off { "eyeOff" } else { "eye" }, if off { "Turn this section on" } else { "Turn this section off" }, !off).clicked() {
-                                self.edit_mask(&id, move |m| {
-                                    if !m["off"].is_object() {
-                                        m["off"] = json!({});
-                                    }
-                                    m["off"][sec] = json!(!off);
-                                }, true);
-                            }
-                        });
-                    });
-                    for &(k, label, min, max, step, dec) in sliders {
-                        let v = m["adj"][k].as_f64().unwrap_or(def_of(k));
-                        if let Some(c) = panels::slider(ui, &format!("mask-{k}"), label, v, min, max, def_of(k), step, dec, false, true) {
-                            self.edit_mask(&id, move |m| {
-                                if !m["adj"].is_object() {
-                                    m["adj"] = json!({});
-                                }
-                                m["adj"][k] = json!(c.value);
-                            }, c.done);
-                        }
-                    }
-                }
-            });
-        });
+    fn set_part(&mut self, id: &str, pid: &str, k: &'static str, v: Value) {
+        let pid = pid.to_string();
+        self.edit_mask(id, move |m| {
+            if let Some(x) = m["parts"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"].as_str() == Some(&pid))) {
+                x[k] = v;
+            }
+        }, true);
     }
 
+    /// One part of the selected mask (.mask-part): icon, name, mode, remove; right-click for more.
+    fn part_row(&mut self, ui: &mut Ui, id: &str, p: &Value, n: usize, enabled: bool, act: &mut Option<RowAct>) {
+        let pid = p["id"].as_str().unwrap_or("").to_string();
+        let on = self.mk.sel.as_ref().is_some_and(|s| s.0 == id && s.1 == pid);
+        let ty = p["type"].as_str().unwrap_or("");
+        let mode = p["mode"].as_str().unwrap_or("add");
+        let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mask-part", &pid)).sense(Sense::click()), |ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::hover());
+            r
+        });
+        let r = row.inner;
+        let resp = row.response;
+        let painter = ui.painter();
+        if on {
+            painter.rect_filled(r, CornerRadius::same(4), SEL);
+        } else if resp.hovered() {
+            painter.rect_filled(r, CornerRadius::same(4), widgets::PANEL2);
+        }
+        let ink = if on { TEXT } else { TEXT2 };
+        crate::theme::icon(if ty == "ai" { "ai" } else { ty }, 14.0, ink).paint_at(ui, Rect::from_center_size(egui::pos2(r.left() + 13.0, r.center().y), egui::vec2(14.0, 14.0)));
+        let mut label = if ty == "ai" {
+            let kind = p["kind"].as_str().unwrap_or("");
+            format!("{}{}", ai_name(kind.split('+').next().unwrap_or("")), if kind.contains('+') { " +" } else { "" })
+        } else {
+            part_label(p)
+        };
+        let mut right = r.right() - 4.0;
+        // The remove button.
+        let xr = Rect::from_center_size(egui::pos2(right - 10.0, r.center().y), egui::vec2(20.0, 20.0));
+        let xresp = ui.interact(xr, ui.scope_id().with(("part-x", &pid)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text("Remove");
+        widgets::paint_icon_btn(ui, xr, &xresp, "x", false, 12.0, enabled);
+        if xresp.clicked() {
+            *act = Some(RowAct::PartRemove(pid.clone()));
+        }
+        right = xr.left() - 8.0;
+        if n > 1 {
+            let (text, color) = match mode {
+                "subtract" => ("Subtract", Color32::from_rgb(0xf0, 0xa3, 0xab)),
+                "intersect" => ("Intersect", INFO),
+                _ => ("Add", MUTED),
+            };
+            let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(11.0), color);
+            let pr = Rect::from_min_size(egui::pos2(right - g.size().x - 12.0, r.center().y - g.size().y / 2.0 - 1.0), g.size() + egui::vec2(12.0, 2.0));
+            ui.painter().rect_filled(pr, CornerRadius::same(4), widgets::PANEL2);
+            ui.painter().galley(pr.min + egui::vec2(6.0, 1.0), g, color);
+            right = pr.left() - 8.0;
+        }
+        let tx = r.left() + 13.0 + 7.0 + 8.0;
+        let clip = ui.painter().with_clip_rect(Rect::from_min_max(egui::pos2(tx, r.top()), egui::pos2(right, r.bottom())));
+        if p["placed"] == json!(false) {
+            let g = clip.layout_no_wrap(label.clone(), egui::FontId::proportional(12.0), ink);
+            let w = g.size().x;
+            clip.galley(egui::pos2(tx, r.center().y - g.size().y / 2.0), g, ink);
+            clip.text(egui::pos2(tx + w, r.center().y), egui::Align2::LEFT_CENTER, " · drag on the photo", egui::FontId::proportional(12.0), MUTED);
+            label.clear();
+        } else {
+            clip.text(egui::pos2(tx, r.center().y), egui::Align2::LEFT_CENTER, &label, egui::FontId::proportional(12.0), ink);
+        }
+        if resp.clicked() {
+            *act = Some(RowAct::SelPart(pid.clone()));
+        }
+        if enabled {
+            widgets::context_menu(&resp, |ui| {
+                if n > 1 && mode != "intersect" && widgets::Item::new(if mode == "subtract" { "Change to Add" } else { "Change to Subtract" }).show(ui) {
+                    *act = Some(RowAct::PartMode(pid.clone(), if mode == "subtract" { "add" } else { "subtract" }));
+                }
+                if ty == "radial" && widgets::Item::new("Outside the shape").checked(truthy(&p["invert"])).show(ui) {
+                    *act = Some(RowAct::PartOutside(pid.clone(), !truthy(&p["invert"])));
+                }
+                if widgets::Item::new("Duplicate").icon("copy").show(ui) {
+                    *act = Some(RowAct::PartDup(pid.clone()));
+                }
+                widgets::menu_sep(ui);
+                if widgets::Item::new(if n > 1 { "Delete" } else { "Delete mask" }).icon("trash").danger().show(ui) {
+                    *act = Some(RowAct::PartRemove(pid.clone()));
+                }
+            });
+        }
+    }
+
+    /// 3.x MaskThumb: the mask's shape in miniature, white on black.
+    fn mask_thumb(&mut self, ui: &Ui, r: Rect, m: &Value, hidden: bool) {
+        let p = ui.painter();
+        p.rect_filled(r, CornerRadius::same(4), Color32::BLACK);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            m["parts"].to_string().hash(&mut h);
+            truthy(&m["invert"]).hash(&mut h);
+            h.finish()
+        };
+        let id = m["id"].as_str().unwrap_or("").to_string();
+        let (ow, oh) = self.geometry().map_or((3.0, 2.0), |g| (g.ow, g.oh));
+        let k = (88.0 / ow).min(60.0 / oh);
+        let (w, h) = ((ow * k).round().max(1.0) as usize, (oh * k).round().max(1.0) as usize);
+        let stale = self.mk.thumbs.get(&id).is_none_or(|t| t.0 != key);
+        // While a brush paints: made again a few times a second, not every move.
+        let due = self.mk.paint.is_none() || self.mk.thumbs.get(&id).is_none_or(|t| t.2.elapsed().as_millis() > 250);
+        if stale && due {
+            let parts: Vec<Value> = m["parts"].as_array().cloned().unwrap_or_default();
+            let mut px = flightroom_engine::masks::composite(&parts, w, h, &mut self.mk.thumb_ai);
+            if truthy(&m["invert"]) {
+                px.iter_mut().for_each(|v| *v = 255 - *v);
+            }
+            let img = egui::ColorImage::from_gray([w, h], &px);
+            let tex = ui.ctx().load_texture(format!("mask-thumb-{id}"), img, egui::TextureOptions::LINEAR);
+            self.mk.thumbs.insert(id.clone(), (key, tex, Instant::now()));
+        } else if stale {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if let Some((_, tex, _)) = self.mk.thumbs.get(&id) {
+            let s = tex.size_vec2();
+            let sc = ((r.width() - 2.0) / s.x).min((r.height() - 2.0) / s.y);
+            let ir = Rect::from_center_size(r.center(), s * sc);
+            let tint = if hidden { Color32::from_white_alpha(115) } else { Color32::WHITE };
+            p.image(tex.id(), ir, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+        }
+        p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, LINE2), egui::StrokeKind::Inside);
+    }
+
+    /// The selected mask's settings (right panel while masking).
     /// Handles for the selected gradient on the photo; `to_screen` / `from_screen`
     /// map the upright, uncropped photo (0-1) to the stage and back. Answers true
     /// when the pointer is busy with a handle (the stage doesn't zoom or pan then).
@@ -1522,7 +1589,7 @@ impl Develop {
         to_screen: &dyn Fn(f64, f64) -> Pos2,
         from_screen: &dyn Fn(Pos2) -> (f64, f64),
     ) -> bool {
-        if !self.mk.on || !self.mk.pins {
+        if !self.mk.on || self.mk.sampling {
             return false;
         }
         let Some(m) = self.sel_mask().cloned() else {
@@ -1538,8 +1605,12 @@ impl Develop {
         else {
             return false;
         };
+        if p["type"] == "brush" {
+            return self.brush_stage(ui, resp, aspect, to_screen, from_screen, &mid, &pid);
+        }
         let n = |k: &str| p[k].as_f64().unwrap_or(0.0);
-        let painter = ui.painter();
+        let shown = self.mk.pins && p["placed"] != json!(false);
+        let painter = &ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Middle, egui::Id::new("mask-handles")));
         let line = Stroke::new(1.5, Color32::WHITE);
         let shadow = Stroke::new(3.0, Color32::from_black_alpha(120));
         let dot = |at: Pos2, filled: bool| {
@@ -1556,6 +1627,7 @@ impl Develop {
         };
         let mut spots: Vec<(Handle, Pos2)> = Vec::new();
         match p["type"].as_str().unwrap_or("") {
+            _ if !shown => {}
             "linear" => {
                 let (a, b) = (to_screen(n("x0"), n("y0")), to_screen(n("x1"), n("y1")));
                 let mid_pt = a + (b - a) * 0.5;
@@ -1603,7 +1675,8 @@ impl Develop {
             }
             _ => {}
         }
-        if spots.is_empty() {
+        let drawn = matches!(p["type"].as_str(), Some("linear" | "radial"));
+        if !drawn {
             return false;
         }
         let hover = resp.hover_pos().and_then(|h| {
@@ -1619,12 +1692,44 @@ impl Develop {
                     .find(|(_, at)| at.distance(h) < 10.0)
                     .map(|x| x.0)
             });
+            // Anywhere else: draws it again (3.x MaskOverlay 'draw').
+            if self.mk.drag.is_none() {
+                self.mk.draw = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).map(from_screen);
+            }
         }
         if hover.is_some() || self.mk.drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
+        if let Some((sx, sy)) = self.mk.draw {
+            let done = resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let (fx, fy) = from_screen(pos);
+                if pos.distance(to_screen(sx, sy)) >= 4.0 {
+                    let pid2 = pid.clone();
+                    let linear = p["type"] == "linear";
+                    self.edit_mask(&mid, move |m| {
+                        if let Some(x) = m["parts"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"].as_str() == Some(&pid2))) {
+                            if linear {
+                                for (k, v) in [("x0", sx), ("y0", sy), ("x1", fx), ("y1", fy)] {
+                                    x[k] = json!(v);
+                                }
+                            } else {
+                                for (k, v) in [("cx", sx), ("cy", sy), ("rx", (fx - sx).abs().max(0.002)), ("ry", (fy - sy).abs().max(0.002)), ("angle", 0.0)] {
+                                    x[k] = json!(v);
+                                }
+                            }
+                            x["placed"] = json!(true);
+                        }
+                    }, done);
+                }
+            }
+            if done {
+                self.mk.draw = None;
+            }
+            return true;
+        }
         let Some(hd) = self.mk.drag else {
-            return hover.is_some();
+            return hover.is_some() || resp.hovered();
         };
         let done = resp.drag_stopped();
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -1687,7 +1792,104 @@ impl Develop {
     }
 }
 
-fn def_of(k: &str) -> f64 {
+impl Develop {
+    /// The brush on the photo (3.x MaskOverlay): a stroke per drag, its cursor
+    /// rings, Alt to erase (or paint while erasing).
+    #[allow(clippy::too_many_arguments)]
+    fn brush_stage(&mut self, ui: &Ui, resp: &egui::Response, aspect: f64, to_screen: &dyn Fn(f64, f64) -> Pos2, from_screen: &dyn Fn(Pos2) -> (f64, f64), mid: &str, pid: &str) -> bool {
+        let alt = ui.input(|i| i.modifiers.alt);
+        let erase = self.mk.brush.erase != alt;
+        // Screen points per upright photo pixel, times the long edge in those pixels.
+        let across = to_screen(1.0, 0.0).distance(to_screen(0.0, 0.0)) as f64;
+        let r = (brush_radius(&self.mk.brush) * across * (1.0f64).max(1.0 / aspect)) as f32;
+        if let Some(h) = resp.hover_pos() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            let painter = &ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Middle, egui::Id::new("mask-handles")));
+            let ink = if erase { Color32::from_rgb(0xf0, 0xa3, 0xab) } else { Color32::WHITE };
+            painter.circle_stroke(h, r, Stroke::new(2.5, Color32::from_black_alpha(140)));
+            painter.circle_stroke(h, r, Stroke::new(1.3, ink));
+            if self.mk.brush.feather > 0.0 {
+                let ri = r * (1.0 - self.mk.brush.feather as f32 / 100.0).max(0.05);
+                let pts: Vec<Pos2> = (0..=72).map(|i| h + egui::vec2((i as f32 / 72.0 * std::f32::consts::TAU).cos(), (i as f32 / 72.0 * std::f32::consts::TAU).sin()) * ri).collect();
+                painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.3, ink.gamma_multiply(0.8)), 3.0, 3.0));
+            }
+            let w = Stroke::new(1.5, Color32::WHITE);
+            painter.line_segment([h - egui::vec2(5.0, 0.0), h + egui::vec2(5.0, 0.0)], w);
+            if !erase {
+                painter.line_segment([h - egui::vec2(0.0, 5.0), h + egui::vec2(0.0, 5.0)], w);
+            }
+        }
+        let pressed = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+        let set_strokes = |this: &mut Develop, f: Box<dyn FnOnce(&mut Vec<Value>)>, done: bool| {
+            let pid = pid.to_string();
+            this.edit_mask(mid, move |m| {
+                if let Some(x) = m["parts"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"].as_str() == Some(&pid))) {
+                    if !x["strokes"].is_array() {
+                        x["strokes"] = json!([]);
+                    }
+                    if let Some(st) = x["strokes"].as_array_mut() {
+                        f(st);
+                    }
+                }
+            }, done);
+        };
+        if pressed {
+            if let Some(q) = resp.interact_pointer_pos() {
+                let (fx, fy) = from_screen(q);
+                let b = self.mk.brush.clone();
+                let st = json!({ "erase": erase, "size": brush_radius(&b), "feather": b.feather, "flow": b.flow, "pts": [[fx, fy]] });
+                self.mk.paint = Some(q);
+                set_strokes(self, Box::new(move |s| s.push(st)), false);
+            }
+        } else if let Some(last) = self.mk.paint {
+            let down = ui.input(|i| i.pointer.primary_down());
+            let q = ui.input(|i| i.pointer.latest_pos());
+            if let Some(q) = q.filter(|q| down && q.distance(last) >= 2.0) {
+                let (fx, fy) = from_screen(q);
+                self.mk.paint = Some(q);
+                set_strokes(self, Box::new(move |s| {
+                    if let Some(st) = s.last_mut() {
+                        if let Some(p) = st["pts"].as_array_mut() {
+                            p.push(json!([fx, fy]));
+                        }
+                    }
+                }), false);
+            } else if !down {
+                self.mk.paint = None;
+                set_strokes(self, Box::new(|_| {}), true);
+            }
+        }
+        resp.hovered() || self.mk.paint.is_some()
+    }
+}
+
+/// What a click in a mask row asks for (done after the row is drawn).
+enum RowAct {
+    Toggle,
+    Rename(String),
+    Hide,
+    Invert,
+    ResetSliders,
+    Delete,
+    Duplicate(bool),
+    Menu(&'static str),
+    SelPart(String),
+    PartMode(String, &'static str),
+    PartOutside(String, bool),
+    PartDup(String),
+    PartRemove(String),
+}
+
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::Null => false,
+        _ => true,
+    }
+}
+
+pub(super) fn def_of(k: &str) -> f64 {
     match k {
         "grainSize" => 25.0,
         "grainRough" => 50.0,
