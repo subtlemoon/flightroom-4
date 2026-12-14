@@ -1182,7 +1182,10 @@ impl Develop {
         let active = self.mk.sel.as_ref().is_some_and(|s| s.0 == id);
         let hidden = m["hidden"].as_bool().unwrap_or(false);
         let fill = if active { SEL } else { Color32::TRANSPARENT };
-        let r = egui::Frame::new()
+        // The row's own click sits under its buttons (registered first), so ⋯, Add,
+        // Subtract and the parts get their clicks; a click elsewhere selects the mask.
+        let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mask-row", &id)).sense(Sense::click()), |ui| {
+        egui::Frame::new()
             .fill(fill)
             .corner_radius(CornerRadius::same(R))
             .inner_margin(egui::Margin::symmetric(8, 6))
@@ -1363,11 +1366,8 @@ impl Develop {
                     }
                 }
             });
-        let resp = ui.interact(
-            r.response.rect,
-            ui.scope_id().with(("mask-row", &id)),
-            Sense::click(),
-        );
+        });
+        let resp = row.response;
         if resp.clicked() && !active {
             let first = m["parts"][0]["id"].as_str().unwrap_or("").to_string();
             self.mk.sel = Some((id, first));

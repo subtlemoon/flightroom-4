@@ -1566,6 +1566,36 @@ mod shots {
                 quick(&mut h);
                 save(&mut h, "develop-scroll");
             }
+            if want("develop-mask") {
+                // Create new mask: its menu, then Linear gradient.
+                let click = |h: &mut egui_kittest::Harness<'_, App>, at: egui::Pos2| {
+                    h.event(egui::Event::PointerMoved(at));
+                    h.step();
+                    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                    h.step();
+                    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+                    h.step();
+                };
+                click(&mut h, egui::pos2(179.0, 366.0));
+                quick(&mut h);
+                save(&mut h, "mask-menu");
+                click(&mut h, egui::pos2(140.0, 607.0));
+                settle(&mut h);
+                save(&mut h, "mask-linear");
+                click(&mut h, egui::pos2(264.0, 412.0));
+                quick(&mut h);
+                save(&mut h, "mask-dots");
+                click(&mut h, egui::pos2(700.0, 120.0));
+                quick(&mut h);
+                click(&mut h, egui::pos2(109.0, 484.0));
+                quick(&mut h);
+                save(&mut h, "mask-add");
+                click(&mut h, egui::pos2(700.0, 120.0));
+                quick(&mut h);
+                click(&mut h, egui::pos2(221.0, 412.0));
+                quick(&mut h);
+                save(&mut h, "mask-eye");
+            }
             if want("develop-curve") {
                 // Tone curve (point mode) and Color grading open, the rest closed.
                 {
