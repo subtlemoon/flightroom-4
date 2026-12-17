@@ -1252,6 +1252,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::startup::frame(&ctx);
         self.sh.images.poll(&ctx);
         self.track_window(&ctx);
         if self.resume_develop && self.tab == Tab::Cull {

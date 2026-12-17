@@ -249,9 +249,14 @@ impl Gpu {
     }
 
     async fn open(software: bool) -> Result<Gpu, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        // The app's start-up picks the graphics setup that works on this PC and
+        // passes it on in WGPU_BACKEND / WGPU_POWER_PREF / FR4_GPU_SOFTWARE.
+        let software = software || std::env::var_os("FR4_GPU_SOFTWARE").is_some();
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
         let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: software, compatible_surface: None, ..Default::default() })
+            .request_adapter(&wgpu::RequestAdapterOptions { power_preference, force_fallback_adapter: software, compatible_surface: None, ..Default::default() })
             .await
             .map_err(|e| format!("no graphics card: {e}"))?;
         let info = adapter.get_info();

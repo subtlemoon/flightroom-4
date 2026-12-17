@@ -1,0 +1,4 @@
+# Flightroom 4.0 must open on a freshly set-up Windows PC, which may not have the
+# Visual C++ runtime (vcruntime140.dll) installed: build it into the program.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

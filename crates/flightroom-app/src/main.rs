@@ -13,11 +13,27 @@ mod icons;
 mod images;
 mod library_view;
 mod notify;
+mod startup;
 mod theme;
 mod updater;
 mod widgets;
 
-fn main() -> eframe::Result {
+fn main() {
+    startup::panic_hook();
+    // The first copy only watches: it opens the window in a second copy, one
+    // graphics setup at a time, so a driver that crashes can't stop 4.0 opening.
+    let mode = match startup::child_mode() {
+        Some(m) => m,
+        None if (cfg!(debug_assertions) && std::env::var_os("FR4_GUARD").is_none()) || std::env::var_os("FR4_NO_GUARD").is_some() => startup::direct_mode(),
+        None => return startup::guard(),
+    };
+    if let Err(e) = run(mode) {
+        eprintln!("window failed ({}): {e}", mode.key);
+        std::process::exit(3);
+    }
+}
+
+fn run(mode: startup::Mode) -> eframe::Result {
     notify::init();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Flightroom 4.0")
@@ -40,6 +56,7 @@ fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: startup::wgpu_options(mode),
         ..Default::default()
     };
     eframe::run_native("Flightroom 4.0", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
