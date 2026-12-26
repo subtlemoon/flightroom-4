@@ -119,6 +119,7 @@ impl App {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::theme::fonts(&cc.egui_ctx);
         crate::theme::style(&cc.egui_ctx);
+        flightroom_engine::raster::set_asset_dir(config::data_dir().join("placed"));
         let photos = Arc::new(Photos::new(config::data_dir().join("thumbs")));
         let (writes, jobs) = channel::<Write>();
         let (fail_tx, failed) = channel();
@@ -1415,6 +1416,32 @@ mod shots {
         }
     }
 
+    fn brief(h: &mut egui_kittest::Harness<'_, App>) {
+        for _ in 0..25 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    /// Waits (a minute at most) until the document has this many layers and they're drawn.
+    fn placed(h: &mut egui_kittest::Harness<'_, App>, n: usize) {
+        let mut said = String::new();
+        for _ in 0..60 {
+            brief(h);
+            if let Some((t, _)) = &h.state().sh.toast {
+                if *t != said {
+                    said.clone_from(t);
+                    eprintln!("toast: {said}");
+                }
+            }
+            if h.state().develop.layer_names().len() >= n && h.state().develop.placing_now() == 0 {
+                break;
+            }
+        }
+        eprintln!("placed: {:?} {:?}", h.state().develop.layer_names(), h.state().sh.toast.as_ref().map(|t| t.0.clone()));
+        brief(h);
+    }
+
     fn save(h: &mut egui_kittest::Harness<'_, App>, name: &str) {
         let out = std::env::var("FR4_SHOTS").unwrap();
         h.render()
@@ -2103,6 +2130,115 @@ mod shots {
         h.state_mut().develop.test_file("new");
         settle(&mut h);
         save(&mut h, "psd-new-dialog");
+    }
+
+    /// Retouch, Place: photos dragged from the filmstrip onto the picture and the
+    /// Layers panel, File > Place Embedded (FR4_PLACE_FILES), layers dragged in the
+    /// panel. FR4_HOME FR4_SHOOT (one subfolder of photos, the third a RAW) FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn place_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        let first = std::fs::read_dir(&shoot).unwrap().flatten().find(|e| e.path().is_dir()).unwrap().path();
+        {
+            let app = h.state_mut();
+            app.tab = Tab::Cull;
+            app.cull.open(&mut app.sh, &first.to_string_lossy(), None);
+        }
+        settle(&mut h);
+        h.key_press(egui::Key::D);
+        settle(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
+        settle(&mut h);
+        // The second photo dragged from the filmstrip onto the picture's upper left.
+        let cell = |i: f32| (108.0 + i * 96.0 + 4.0 + 44.0, 900.0 - 112.0 + 8.0 + 44.0);
+        let (cx, cy) = cell(1.0);
+        let path: Vec<(f32, f32)> = (0..=12).map(|i| (cx + (500.0 - cx) * i as f32 / 12.0, cy + (330.0 - cy) * i as f32 / 12.0)).collect();
+        drag_on(&mut h, &path, egui::Modifiers::NONE);
+        placed(&mut h, 1);
+        save(&mut h, "place-strip");
+        h.key_press(egui::Key::Enter);
+        brief(&mut h);
+        // The RAW dragged onto the Layers panel, below the placed picture.
+        let (rx, ry) = cell(2.0);
+        let layers_row = (1440.0 - 316.0 + 150.0, 405.0);
+        let path: Vec<(f32, f32)> = (0..=12).map(|i| (rx + (layers_row.0 - rx) * i as f32 / 12.0, ry + (layers_row.1 - ry) * i as f32 / 12.0)).collect();
+        drag_on(&mut h, &path, egui::Modifiers::NONE);
+        placed(&mut h, 2);
+        save(&mut h, "place-raw");
+        h.key_press(egui::Key::Enter);
+        brief(&mut h);
+        // File > Place Embedded: a PNG with see-through parts.
+        let ctx = h.ctx.clone();
+        h.state_mut().develop.test_place_files(&ctx);
+        placed(&mut h, 3);
+        save(&mut h, "place-png");
+        h.key_press(egui::Key::Enter);
+        brief(&mut h);
+        let names = |h: &egui_kittest::Harness<'_, App>| h.state().develop.layer_names();
+        eprintln!("layers (bottom first): {:?}", names(&h));
+        // The top layer dragged to the bottom of the Layers panel.
+        let rows_top = 396.0;
+        drag_on(&mut h, &[(layers_row.0, rows_top), (layers_row.0, rows_top + 20.0), (layers_row.0, rows_top + 60.0), (layers_row.0, rows_top + 100.0), (layers_row.0, rows_top + 112.0)], egui::Modifiers::NONE);
+        settle(&mut h);
+        eprintln!("after the drag: {:?}", names(&h));
+        assert_eq!(names(&h), ["b_9251", "c_7451", "logo"]);
+        save(&mut h, "place-reordered");
+        // Magic Wand on the sky, then Ctrl+C / Ctrl+V of the selected layer; Paint Bucket.
+        h.state_mut().develop.test_tool("wand");
+        drag_on(&mut h, &[(1050.0, 200.0)], egui::Modifiers::NONE);
+        brief(&mut h);
+        brief(&mut h);
+        save(&mut h, "place-wand");
+        assert!(h.state().develop.has_selection());
+        let n = names(&h).len();
+        h.event(egui::Event::Copy);
+        brief(&mut h);
+        h.event(egui::Event::Paste("Flightroom layer".into()));
+        brief(&mut h);
+        assert_eq!(names(&h).len(), n + 1);
+        h.state_mut().develop.test_tool("bucket");
+        drag_on(&mut h, &[(1050.0, 200.0)], egui::Modifiers::NONE);
+        brief(&mut h);
+        brief(&mut h);
+        save(&mut h, "place-bucket");
+        eprintln!("layers: {:?}", names(&h));
+    }
+
+    /// Retouch, a document of its own: a picture placed in it is kept inside the
+    /// saved Photoshop file. FR4_HOME FR4_RETOUCH FR4_PICK_FILE FR4_PLACE_FILES FR4_SHOTS.
+    #[test]
+    #[ignore]
+    fn place_doc_shots() {
+        let docs = std::path::PathBuf::from(std::env::var("FR4_RETOUCH").unwrap());
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        {
+            let app = h.state_mut();
+            app.develop.set_retouch(true);
+            app.tab = Tab::Develop;
+        }
+        brief(&mut h);
+        h.state_mut().develop.test_file("open");
+        settle(&mut h);
+        let ctx = h.ctx.clone();
+        h.state_mut().develop.test_place_files(&ctx);
+        placed(&mut h, 1);
+        h.key_press(egui::Key::Enter);
+        for _ in 0..3 {
+            settle(&mut h);
+        }
+        save(&mut h, "place-doc");
+        let file = std::fs::read_dir(&docs).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "psd")).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let doc = flightroom_core::psd::Doc::parse(&bytes).unwrap();
+        let kept = flightroom_core::psdwrite::assets(&doc);
+        eprintln!("layers in the file: {}, pictures kept: {:?}", doc.layers.len(), kept.iter().map(|(k, b)| (k.clone(), b.len())).collect::<Vec<_>>());
+        assert_eq!(kept.len(), 1);
+        // On another computer (no copy in the data folder) it's read from the document.
+        let src = kept[0].0.clone();
+        std::fs::remove_dir_all(crate::config::data_dir().join("placed")).unwrap();
+        assert!(flightroom_engine::raster::asset_bytes(&src).is_some());
     }
 
     /// Retouch: FR4_HOME FR4_SHOOT (a folder with one subfolder of photos) FR4_SHOTS.

@@ -564,6 +564,9 @@ impl Develop {
                 if ui.button("Open a picture or Photoshop file…").clicked() {
                     self.docs.cmd = Some(FileCmd::Open);
                 }
+                if ui.add_enabled(self.open.is_some(), egui::Button::new("Place Embedded…")).on_hover_text("Adds pictures, RAW photos or Photoshop files as layers. You can also drag photos from the filmstrip, or files from Explorer, onto the picture.").clicked() {
+                    self.place_files(ui.ctx());
+                }
                 if ui.add_enabled(!is_doc && self.open.is_some(), egui::Button::new("Make a Retouch document of this photo")).on_hover_text("Retouch saves its work into a copy, as a Photoshop file. The original is never changed.").clicked() {
                     self.docs.cmd = Some(FileCmd::Copy);
                 }
@@ -581,6 +584,16 @@ impl Develop {
                 }
                 if ui.button("Redo    Shift+Ctrl+Z").clicked() {
                     self.step_undo(false);
+                }
+                ui.separator();
+                if ui.button("Cut    Ctrl+X").clicked() {
+                    self.rt_copy(ui.ctx(), true);
+                }
+                if ui.button("Copy    Ctrl+C").clicked() {
+                    self.rt_copy(ui.ctx(), false);
+                }
+                if ui.add_enabled(self.rt.clip.is_some(), egui::Button::new("Paste    Ctrl+V")).clicked() {
+                    self.rt_paste();
                 }
                 ui.separator();
                 if ui.button("Fill with Foreground    Alt+Backspace").clicked() {
@@ -669,6 +682,33 @@ impl Develop {
                 if ui.add_enabled(has_sel, egui::Button::new("Inverse    Shift+Ctrl+I")).clicked() {
                     self.rt_key(egui::Key::I, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
                 }
+                ui.separator();
+                ui.menu_button("Color Range", |ui| {
+                    for (k, label) in super::rtselect::COLOR_RANGES {
+                        if ui.button(*label).clicked() {
+                            self.select_range(k);
+                        }
+                    }
+                });
+                ui.add_enabled_ui(has_sel, |ui| {
+                    ui.menu_button("Modify", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(widgets::dim("Amount"));
+                            ui.add(egui::DragValue::new(&mut self.rt.modify_px).range(1.0..=500.0).suffix(" px"));
+                        });
+                        for (k, label) in [("border", "Border"), ("smooth", "Smooth"), ("expand", "Expand"), ("contract", "Contract"), ("feather", "Feather")] {
+                            if ui.button(label).clicked() {
+                                self.modify_selection(k);
+                            }
+                        }
+                    });
+                    if ui.button("Grow").on_hover_text("Adds touching pixels of the same colours (Magic Wand's tolerance)").clicked() {
+                        self.grow_selection(true);
+                    }
+                    if ui.button("Similar").on_hover_text("Adds pixels of the same colours anywhere").clicked() {
+                        self.grow_selection(false);
+                    }
+                });
                 ui.separator();
                 if ui.add_enabled(has_sel, egui::Button::new("Transform Selection")).clicked() {
                     let a = self.rt.active.take();

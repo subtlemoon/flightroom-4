@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "flightroom-app"
-version = "4.0.0-beta.12"
+version = "4.0.0-beta.13"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1828,6 +1828,7 @@ dependencies = [
  "rustybuzz",
  "serde",
  "serde_json",
+ "sha2",
  "tiny-skia 0.12.0",
  "ttf-parser",
  "wgpu",

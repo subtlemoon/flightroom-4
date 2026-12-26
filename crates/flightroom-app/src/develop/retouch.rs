@@ -21,6 +21,7 @@ pub const TOOL_GROUPS: &[&[ToolDef]] = &[
     &[("move", "Move Tool", "move", "V")],
     &[("marquee", "Rectangular Marquee Tool", "marquee", "M"), ("ellipse", "Elliptical Marquee Tool", "ellipseSel", "M")],
     &[("lasso", "Lasso Tool", "lasso", "L"), ("polygon", "Polygonal Lasso Tool", "polyLasso", "L")],
+    &[("quick", "Quick Selection Tool", "quickSel", "W"), ("wand", "Magic Wand Tool", "wand", "W")],
     &[("dropper", "Eyedropper Tool", "dropper", "I")],
     &[
         ("spot", "Spot Healing Brush Tool", "spot", "J"),
@@ -31,7 +32,7 @@ pub const TOOL_GROUPS: &[&[ToolDef]] = &[
     &[("brush", "Brush Tool", "brush", "B"), ("pencil", "Pencil Tool", "pencil", "B")],
     &[("clone", "Clone Stamp Tool", "stamp", "S")],
     &[("eraser", "Eraser Tool", "eraser", "E")],
-    &[("gradient", "Gradient Tool", "gradient", "G")],
+    &[("gradient", "Gradient Tool", "gradient", "G"), ("bucket", "Paint Bucket Tool", "bucket", "G")],
     &[("blur", "Blur Tool", "blurTool", "R"), ("sharpen", "Sharpen Tool", "sharpenTool", "R"), ("smudge", "Smudge Tool", "smudge", "R")],
     &[("dodge", "Dodge Tool", "dodge", "O"), ("burn", "Burn Tool", "burn", "O"), ("sponge", "Sponge Tool", "sponge", "O")],
     &[("type", "Horizontal Type Tool", "type", "T")],
@@ -61,7 +62,7 @@ fn shape_kind(tool: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-const SELECTORS: &[&str] = &["marquee", "ellipse", "lasso", "polygon"];
+const SELECTORS: &[&str] = &["marquee", "ellipse", "lasso", "polygon", "quick", "wand"];
 /// Tools that work on the photo's pixels, so they go on a layer of their own over an adjustment or fill layer.
 const PIXEL_TOOLS: &[&str] = &["clone", "heal", "spot", "patch", "redeye", "blur", "sharpen", "smudge", "dodge", "burn", "sponge"];
 
@@ -108,6 +109,8 @@ fn default_opts() -> HashMap<&'static str, Opts> {
         ("dodge", o(0.015, 30.0, None, None, Some(50.0), Some(1.0), Some(true))),
         ("burn", o(0.015, 30.0, None, None, Some(50.0), Some(1.0), Some(true))),
         ("sponge", o(0.015, 30.0, None, None, Some(50.0), Some(1.0), None)),
+        ("quick", o(0.01, 100.0, None, None, None, None, None)),
+        ("bucket", o(0.01, 100.0, Some(100.0), None, None, None, None)),
         ("redeye", o(0.012, 50.0, None, None, Some(50.0), None, None)),
     ])
 }
@@ -118,6 +121,18 @@ pub enum Want {
     Spot { layer: String, mask: bool, op: Value },
     /// The Eyedropper: the colour at (x, y), for the background colour with Alt.
     Dropper { x: f64, y: f64, bg: bool },
+    /// Magic Wand: the area like the spot clicked.
+    Wand { f: [f64; 2], mode: String },
+    /// Quick Selection: the areas like what the stroke went over (brush radius: fraction of the long edge).
+    Quick { pts: Vec<[f64; 2]>, size: f64, mode: String },
+    /// Paint Bucket: fills the area like the spot clicked.
+    Bucket { f: [f64; 2] },
+    /// Select > Grow (joined on) and Similar (anywhere).
+    Grow { contiguous: bool },
+    /// Select > Color Range.
+    Range { range: &'static str },
+    /// Ctrl+C with no layer picked: the photo itself.
+    Copy,
 }
 
 pub struct TypeOpts {
@@ -161,6 +176,7 @@ pub(super) enum Drag {
     Box { start: [f64; 2], at: Pos2, end: [f64; 2], mode: String, alt: bool },
     Lasso { pts: Vec<[f64; 2]>, mode: String, at: Pos2 },
     MoveSel { at: [f64; 2] },
+    Quick { pts: Vec<[f64; 2]>, mode: String },
     Patch { from: [f64; 2], to: [f64; 2] },
     Move { id: String, p0: [f64; 2], m0: rx::Tf, moved: bool },
     Gradient { start: [f64; 2], end: [f64; 2], target: Option<(String, bool, String)> },
@@ -207,6 +223,17 @@ pub struct Rt {
     pub(super) dialog: Option<super::rtmenu::Dialog>,
     /// Screen points per photo px, as last drawn.
     pub(super) k: f64,
+    /// Pictures being got ready to place.
+    pub(super) placing: Vec<super::place::Placing>,
+    /// Placed pictures' Layers-panel thumbnails, by their source.
+    pub(super) thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    /// Magic Wand and Paint Bucket: how alike (0-255), and only joined pixels.
+    pub(super) tol: f64,
+    pub(super) contiguous: bool,
+    /// Select > Modify's amount (px).
+    pub(super) modify_px: f64,
+    /// The layer copied last (kept from one document to the next) and the size of its document.
+    pub(super) clip: Option<(Value, f64, f64)>,
 }
 
 impl Default for Rt {
@@ -248,13 +275,35 @@ impl Default for Rt {
             shape_opts: ShapeOpts { no_fill: false, stroke_on: false, stroke_w: 0.002, radius: 0.0, sides: 5.0, star: false, weight: 0.003 },
             xform: None,
             dialog: None,
+            placing: Vec::new(),
+            thumbs: HashMap::new(),
+            tol: 32.0,
+            contiguous: true,
+            modify_px: 10.0,
+            clip: None,
         }
     }
 }
 
 impl Rt {
+    /// A placed picture's thumbnail for the Layers panel (made once).
+    fn thumb(&mut self, ctx: &egui::Context, src: &str) -> Option<&egui::TextureHandle> {
+        if !self.thumbs.contains_key(src) {
+            if self.thumbs.len() > 64 {
+                self.thumbs.clear();
+            }
+            let t = flightroom_engine::raster::thumbnail(src, 48).map(|(w, h, rgba)| {
+                ctx.load_texture(format!("rt-thumb-{src}"), egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR)
+            });
+            self.thumbs.insert(src.to_string(), t);
+        }
+        self.thumbs.get(src)?.as_ref()
+    }
+
     /// A new photo: nothing selected, nothing being drawn.
     pub fn reset(&mut self, layers: &[Value]) {
+        // "psd:<layer>" names a layer of whichever document is open.
+        self.thumbs.retain(|k, _| !k.starts_with("psd:"));
         self.active = layers.last().and_then(|l| l["id"].as_str()).map(String::from);
         self.selection = None;
         self.last_sel = None;
@@ -316,6 +365,39 @@ fn mask_from(sel: Option<&Value>, hide: bool, id: String) -> Value {
     }
 }
 
+/// The part of an RGBA picture (`w` wide) that `alpha` shows: its box and its pixels, see-through around it.
+fn cut_out(px: &[u8], alpha: &[u8], w: usize) -> Option<([u32; 4], Vec<u8>)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    for (i, _) in alpha.iter().enumerate().filter(|(_, a)| **a > 0) {
+        let (x, y) = (i % w, i / w);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+    }
+    if x1 == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+    for i in (y0..y1).flat_map(|y| (x0..x1).map(move |x| y * w + x)) {
+        out.extend_from_slice(&[px[i * 4], px[i * 4 + 1], px[i * 4 + 2], alpha[i]]);
+    }
+    Some(([x0 as u32, y0 as u32, x1 as u32, y1 as u32], out))
+}
+
+/// A placed picture's place in a document of another shape: as wide a part of
+/// it as before (or as fits), centred where it was, its proportions kept.
+fn refit(im: &Value, cw: f64, ch: f64, ow: f64, oh: f64) -> Value {
+    let [x0, y0, x1, y1] = ["x0", "y0", "x1", "y1"].map(|k| rx::n0(im, k));
+    let (w, h) = (((x1 - x0) * cw).max(1.0), ((y1 - y0) * ch).max(1.0));
+    let k = (ow / cw).min(oh / ch);
+    let (pw, ph) = (w * k / ow, h * k / oh);
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut o = im.clone();
+    o["x0"] = json!(cx - pw / 2.0);
+    o["x1"] = json!(cx + pw / 2.0);
+    o["y0"] = json!(cy - ph / 2.0);
+    o["y1"] = json!(cy + ph / 2.0);
+    o
+}
+
 /// A copy of a layer with new ids for it and its ops.
 fn copy_layer(l: &Value, id: String, mut next: impl FnMut() -> String) -> Value {
     let mut c = l.clone();
@@ -336,9 +418,19 @@ fn copy_layer(l: &Value, id: String, mut next: impl FnMut() -> String) -> Value 
 
 // --- the layer tree ------------------------------------------------------------------
 
-struct Node {
-    l: Value,
-    kids: Vec<Node>,
+pub(super) struct Node {
+    pub(super) l: Value,
+    pub(super) kids: Vec<Node>,
+}
+
+/// The layers as a tree, top first.
+pub(super) fn tree_of(layers: &[Value]) -> Vec<Node> {
+    layer_tree(layers, None)
+}
+
+/// A tree back to the list, bottom first.
+pub(super) fn flatten_tree(nodes: Vec<Node>) -> Vec<Value> {
+    flatten(nodes)
 }
 
 /// Layers as a tree, top first (a group's layers sit just below it in the list).
@@ -532,7 +624,7 @@ impl Develop {
     }
 
     /// A new layer just above the active one (in its group), made active.
-    fn new_layer_value(&mut self, name: Option<String>, kind: &str, extra: Value) -> Value {
+    pub(super) fn new_layer_value(&mut self, name: Option<String>, kind: &str, extra: Value) -> Value {
         let id = self.mk.new_id();
         let mut l = rx::new_layer(self.layers(), id, name, kind, extra);
         if let Some(p) = self.cur_layer().and_then(|c| c["parent"].as_str()) {
@@ -546,7 +638,7 @@ impl Develop {
         s.layers.insert(i, l);
     }
 
-    fn insert_layer(&mut self, l: Value) -> String {
+    pub(super) fn insert_layer(&mut self, l: Value) -> String {
         let id = l["id"].as_str().unwrap_or("").to_string();
         let active = self.rt.active.clone();
         self.change(move |s| Self::put_layer(s, active.as_deref(), l), true);
@@ -914,6 +1006,213 @@ impl Develop {
         self.rt.set_selection(out);
     }
 
+    /// The selection as a w x h picture.
+    fn sel_px(&self, w: u32, h: u32) -> Option<Vec<u8>> {
+        self.rt.selection.as_ref().map(|s| rx::selection_alpha(s, w, h, self.rt.ow, self.rt.oh))
+    }
+
+    /// The tools that go by the picture's colours (rtselect.rs), once the picture has come.
+    fn select_by_colour(&mut self, want: Want, w: u32, h: u32, px: &[u8]) {
+        use super::rtselect as sel;
+        let (wu, hu) = (w as usize, h as usize);
+        let (wf, hf) = (w as f64, h as f64);
+        let at = |f: &[f64; 2]| ((f[0] * wf).floor() as i64, (f[1] * hf).floor() as i64);
+        let (tol, contiguous) = (self.rt.tol, self.rt.contiguous);
+        match want {
+            Want::Wand { f, mode } => {
+                let v = sel::color_select(px, wu, hu, &[at(&f)], tol, contiguous);
+                self.combine_px(&v, w, h, &mode);
+            }
+            Want::Quick { pts, size, mode } => {
+                let r = (size * wf.max(hf)).max(1.0);
+                let step = (r / 3.0).max(1.0);
+                let n = (r / step).floor() as i32;
+                let mut seeds = Vec::new();
+                for p in &pts {
+                    for (dy, dx) in (-n..=n).flat_map(|y| (-n..=n).map(move |x| (y as f64 * step, x as f64 * step))) {
+                        if dx * dx + dy * dy <= r * r {
+                            seeds.push(((p[0] * wf + dx).floor() as i64, (p[1] * hf + dy).floor() as i64));
+                        }
+                    }
+                }
+                let v = sel::color_select(px, wu, hu, &seeds, 22.0, true);
+                self.combine_px(&v, w, h, &mode);
+            }
+            Want::Grow { contiguous } => {
+                let Some(v) = self.sel_px(w, h) else { return };
+                let on: Vec<usize> = (0..v.len()).filter(|&i| v[i] >= 128).collect();
+                let step = (on.len() / 400).max(1);
+                let seeds: Vec<(i64, i64)> = on.iter().step_by(step).map(|&i| ((i % wu) as i64, (i / wu) as i64)).collect();
+                let mut out = sel::color_select(px, wu, hu, &seeds, tol, contiguous);
+                out.iter_mut().zip(&v).for_each(|(o, x)| *o = (*o).max(*x));
+                self.combine_px(&out, w, h, "new");
+            }
+            Want::Range { range } => {
+                let v = sel::color_range(px, range, self.rt.fg.map(|c| c * 255.0), 40.0);
+                self.combine_px(&v, w, h, "new");
+            }
+            Want::Bucket { f } => {
+                let mut v = sel::color_select(px, wu, hu, &[at(&f)], tol, contiguous);
+                if let Some(s) = self.sel_px(w, h) {
+                    v.iter_mut().zip(&s).for_each(|(o, x)| *o = (*o).min(*x));
+                }
+                let Some(clip) = rx::bitmap_selection(&v, w, h) else { return };
+                let Some(t) = self.paint_target("bucket") else { return };
+                let id = self.mk.new_id();
+                let opacity = self.rt.opts.get("bucket").and_then(|o| o.opacity).unwrap_or(100.0);
+                let mut op = json!({ "id": id, "t": "fill", "color": if t.mask { grey(self.rt.fg) } else { self.rt.fg }, "opacity": opacity, "clip": clip });
+                if t.keep_alpha {
+                    op["keepAlpha"] = json!(true);
+                }
+                self.add_op(&t, op, true);
+            }
+            _ => {}
+        }
+    }
+
+    fn combine_px(&mut self, v: &[u8], w: u32, h: u32, mode: &str) {
+        match rx::bitmap_selection(v, w, h) {
+            Some(s) => self.combine(s, mode),
+            None if matches!(mode, "new" | "and") => {
+                self.rt.set_selection(None);
+                self.rt.say("Nothing in the picture matches");
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn select_range(&mut self, range: &'static str) {
+        self.ask_picture(true, 2048, Want::Range { range });
+    }
+
+    pub(super) fn grow_selection(&mut self, contiguous: bool) {
+        self.ask_picture(true, 2048, Want::Grow { contiguous });
+    }
+
+    /// Select > Modify: "expand", "contract", "border", "smooth" or "feather", by the menu's px.
+    pub(super) fn modify_selection(&mut self, how: &str) {
+        let (px, l) = (self.rt.modify_px, self.rt.long());
+        let Some(mut s) = self.rt.selection.clone() else { return };
+        if how == "feather" {
+            s["feather"] = json!(rx::num(&s, "feather", 0.0) + px / l);
+            self.rt.set_selection(Some(s));
+            return;
+        }
+        let k = 2048.0 / l;
+        let (w, h) = (((self.rt.ow * k).round() as u32).max(8), ((self.rt.oh * k).round() as u32).max(8));
+        let Some(v) = self.sel_px(w, h) else { return };
+        let out = super::rtselect::modify(&v, w as usize, h as usize, how, px * k);
+        self.combine_px(&out, w, h, "new");
+    }
+
+    // --- copy and paste -------------------------------------------------------------------
+
+    /// Ctrl+C / Ctrl+X: the active layer (just the selected part of it when
+    /// there's a selection), or the photo itself when no layer is picked. It can
+    /// be pasted into another document.
+    pub(super) fn rt_copy(&mut self, ctx: &egui::Context, cut: bool) {
+        // So Ctrl+V pastes this layer, not a picture copied somewhere else before.
+        ctx.copy_text("Flightroom layer".into());
+        let Some(l) = self.cur_layer().cloned().filter(|l| rx::kind_of(l) != "photo" || cut) else {
+            self.ask_picture(false, 4096, Want::Copy);
+            return;
+        };
+        let id = l["id"].as_str().unwrap_or("").to_string();
+        let name = l["name"].as_str().unwrap_or("Layer").to_string();
+        if rx::kind_of(&l) == "group" {
+            self.rt.say("Pick a layer in the group to copy it");
+            return;
+        }
+        if cut && (rx::truthy(&l["lock"], "all") || rx::truthy(&l["lock"], "pixels")) {
+            self.rt.say(format!("{name} is locked"));
+            return;
+        }
+        let mut c = l.clone();
+        // A Photoshop document's own picture: kept on its own, so it works in other documents.
+        if let Some(src) = l["image"]["src"].as_str().filter(|s| s.starts_with("psd:")) {
+            if let Some(k) = flightroom_engine::raster::picture_rgba(src).and_then(|(w, h, px)| super::place::keep_rgba(w, h, &px).ok()) {
+                c["image"]["src"] = json!(k);
+            }
+        }
+        if let Some(sel) = self.sel_clip() {
+            let nid = self.mk.new_id();
+            c["mask"] = mask_from(Some(&sel), false, nid);
+        }
+        self.rt.clip = Some((c, self.rt.ow, self.rt.oh));
+        if !cut {
+            self.rt.say(format!("{name} copied"));
+        } else if self.rt.selection.is_some() && rx::paintable(rx::kind_of(&l)) {
+            self.rt.edit_mask = false;
+            self.clear_selected();
+        } else {
+            self.remove_layer(&id);
+        }
+    }
+
+    fn copied_photo(&mut self, w: u32, h: u32, px: &[u8]) {
+        // Just the selected part, cut out with its soft edges, as Photoshop copies pixels.
+        let made = match self.sel_px(w, h) {
+            None => {
+                let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                super::place::keep_rgb(w, h, &rgb).map(|src| (src, [0, 0, w, h]))
+            }
+            Some(a) => match cut_out(px, &a, w as usize) {
+                None => {
+                    self.rt.say("Nothing is selected");
+                    return;
+                }
+                Some((b, out)) => super::place::keep_rgba(b[2] - b[0], b[3] - b[1], &out).map(|src| (src, b)),
+            },
+        };
+        let (src, b) = match made {
+            Ok(m) => m,
+            Err(e) => {
+                self.rt.say(format!("Couldn't copy the photo: {e}"));
+                return;
+            }
+        };
+        let (fw, fh) = (w as f64, h as f64);
+        let id = self.mk.new_id();
+        let image = json!({ "src": src, "w": b[2] - b[0], "h": b[3] - b[1], "x0": b[0] as f64 / fw, "y0": b[1] as f64 / fh, "x1": b[2] as f64 / fw, "y1": b[3] as f64 / fh });
+        let l = rx::new_layer(&[], id, Some("Copied photo".into()), "image", json!({ "image": image }));
+        self.rt.clip = Some((l, self.rt.ow, self.rt.oh));
+        self.rt.say("The photo is copied: Ctrl+V pastes it as a layer, here or in another document");
+    }
+
+    /// Ctrl+V: the layer copied last, above the active one.
+    pub(super) fn rt_paste(&mut self) {
+        let Some((l, cw, ch)) = self.rt.clip.clone() else {
+            self.rt.say("Nothing to paste");
+            return;
+        };
+        if self.open.is_none() {
+            return;
+        }
+        if self.rt.xform.is_some() {
+            self.commit_transform();
+        }
+        let nid = self.mk.new_id();
+        let mut c = copy_layer(&l, nid, || self.mk.new_id());
+        if let Some(o) = c.as_object_mut() {
+            o.remove("parent");
+        }
+        if let Some(p) = self.cur_layer().and_then(|c| c["parent"].as_str()) {
+            c["parent"] = json!(p);
+        }
+        // Another document of another shape: a picture keeps its proportions
+        // (its mask was cut for the old shape, so then only the picture comes).
+        let (ow, oh) = (self.rt.ow, self.rt.oh);
+        if c["image"].is_object() && ((ow / oh) / (cw / ch) - 1.0).abs() > 0.01 {
+            c["image"] = refit(&c["image"], cw, ch, ow, oh);
+            if let Some(o) = c.as_object_mut() {
+                if o.remove("mask").is_some() {
+                    self.rt.toast = Some("Pasted the whole picture: this document has another shape, so the selection didn't carry over".into());
+                }
+            }
+        }
+        self.insert_layer(c);
+    }
+
     fn ask_picture(&mut self, layers: bool, edge: u32, want: Want) {
         let Some(o) = &self.open else { return };
         let (id, s) = (o.id.clone(), Box::new(o.s.clone()));
@@ -949,6 +1248,16 @@ impl Develop {
                     self.rt.bg = c;
                 } else {
                     self.rt.fg = c;
+                }
+            }
+            Want::Wand { .. } | Want::Quick { .. } | Want::Bucket { .. } | Want::Grow { .. } | Want::Range { .. } => {
+                if let Some((w, h, px)) = pic {
+                    self.select_by_colour(want, w, h, &px);
+                }
+            }
+            Want::Copy => {
+                if let Some((w, h, px)) = pic {
+                    self.copied_photo(w, h, &px);
                 }
             }
         }
@@ -1147,6 +1456,29 @@ impl Develop {
         let hover = pos.filter(|p| resp.rect.contains(*p));
         let tool = self.rt.tool;
         let panning = space || tool == "hand" || tool == "zoom";
+        // A photo dragged from the filmstrip: placed where it's let go.
+        if resp.dnd_hover_payload::<super::place::StripDrag>().is_some() {
+            let a = to_screen(0.0, 0.0);
+            let b = to_screen(1.0, 1.0);
+            ui.painter().rect_stroke(egui::Rect::from_two_pos(a, b), CornerRadius::ZERO, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+        }
+        if let Some(d) = super::place::StripDrag::dropped(&resp) {
+            if let Some(p) = pos {
+                let (u, v) = from_screen(p);
+                self.place_from_strip(d.0, super::place::Drop::At([u, v]), ui.ctx());
+            }
+            return true;
+        }
+        let left = self.placing_left();
+        if left > 0 {
+            let t = if left == 1 { "Placing the picture…".to_string() } else { format!("Placing {left} pictures…") };
+            let at = egui::pos2(resp.rect.center().x, resp.rect.top() + 18.0);
+            let g = ui.painter().layout_no_wrap(t, FontId::proportional(12.0), TEXT);
+            let r = egui::Rect::from_center_size(at, g.size() + egui::vec2(20.0, 10.0));
+            ui.painter().rect_filled(r, CornerRadius::same(R), BG2);
+            ui.painter().galley(r.center() - g.size() / 2.0, g, TEXT);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
 
         self.rt.k = k;
         if panning && self.rt.drag.is_none() {
@@ -1155,7 +1487,7 @@ impl Develop {
             }
             return false;
         }
-        if BRUSHES.contains(&tool) || tool == "redeye" {
+        if BRUSHES.contains(&tool) || matches!(tool, "redeye" | "quick") {
             if hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
@@ -1215,6 +1547,17 @@ impl Develop {
         match tool {
             "type" => self.type_down(f),
             t if shape_kind(t).is_some() => self.rt.drag = Some(Drag::Box { start: f, at, end: f, mode: String::new(), alt: m.alt }),
+            "wand" => {
+                let mode = self.sel_mode(m);
+                self.ask_picture(true, 2048, Want::Wand { f, mode });
+            }
+            "bucket" => self.ask_picture(true, 2048, Want::Bucket { f }),
+            "quick" => {
+                // Photoshop's Quick Selection adds on once there's a selection.
+                let mode = self.sel_mode(m);
+                let mode = if mode == "new" && self.rt.selection.is_some() { "add".into() } else { mode };
+                self.rt.drag = Some(Drag::Quick { pts: vec![f], mode });
+            }
             "dropper" => self.ask_picture(true, 2048, Want::Dropper { x: f[0], y: f[1], bg: m.alt }),
             "polygon" => {
                 let mode = self.sel_mode(m);
@@ -1380,7 +1723,7 @@ impl Develop {
                     *end = [start[0] + w.signum() * s / ow, start[1] + h.signum() * s / oh];
                 }
             }
-            Drag::Lasso { pts, .. } => pts.push(f),
+            Drag::Lasso { pts, .. } | Drag::Quick { pts, .. } => pts.push(f),
             Drag::MoveSel { at: a } => {
                 if let Some(s) = &self.rt.selection {
                     self.rt.selection = Some(rx::move_selection(s, f[0] - a[0], f[1] - a[1], ow, oh));
@@ -1547,6 +1890,10 @@ impl Develop {
                 self.combine(json!({ "shapes": [{ "kind": "poly", "mode": "add", "pts": pts }], "invert": false, "feather": fth }), &mode);
             }
             Drag::MoveSel { .. } => {}
+            Drag::Quick { pts, mode } => {
+                let size = self.rt.opt().size;
+                self.ask_picture(true, 2048, Want::Quick { pts, size, mode });
+            }
             Drag::Patch { from, to } => {
                 if from == to {
                     return;
@@ -1579,7 +1926,7 @@ impl Develop {
         let (ow, oh) = (self.rt.ow, self.rt.oh);
         let tool = self.rt.tool;
         let space = ui.input(|i| i.key_down(Key::Space));
-        if (BRUSHES.contains(&tool) || tool == "redeye") && !space {
+        if (BRUSHES.contains(&tool) || matches!(tool, "redeye" | "quick")) && !space {
             if let Some(h) = hover {
                 let r = (self.rt.opt().size * ow.max(oh) * k).max(1.0) as f32;
                 p.circle_stroke(h, r, Stroke::new(2.5, Color32::from_black_alpha(110)));
@@ -1631,6 +1978,11 @@ impl Develop {
             Some(Drag::Lasso { pts, .. }) => {
                 let line: Vec<Pos2> = pts.iter().map(|q| to_screen(q[0], q[1])).collect();
                 ants(p, &line);
+            }
+            Some(Drag::Quick { pts, .. }) => {
+                let line: Vec<Pos2> = pts.iter().map(|q| to_screen(q[0], q[1])).collect();
+                let w = (self.rt.opt().size * self.rt.long() * self.rt.k * 2.0) as f32;
+                p.add(egui::Shape::line(line, Stroke::new(w.max(2.0), Color32::from_rgba_unmultiplied(255, 255, 255, 70))));
             }
             Some(Drag::Gradient { start, end, .. }) => {
                 let (a, b) = (to_screen(start[0], start[1]), to_screen(end[0], end[1]));
@@ -1771,7 +2123,7 @@ impl Develop {
             if has {
                 let mut o = self.rt.opt();
                 let mut size = (o.size * l * 2.0).round().max(1.0);
-                if num_field(ui, if tool == "redeye" { "Pupil size" } else { "Size" }, &mut size, 1.0..=(l * 0.6).round(), " px", "Brush diameter ([ and ])") {
+                if tool != "bucket" && num_field(ui, if tool == "redeye" { "Pupil size" } else { "Size" }, &mut size, 1.0..=(l * 0.6).round(), " px", "Brush diameter ([ and ])") {
                     o.size = size / 2.0 / l;
                 }
                 if BRUSHES.contains(&tool) {
@@ -1847,6 +2199,10 @@ impl Develop {
                     if num_field(ui, "Opacity", &mut o, 1.0..=100.0, "%", "") {
                         self.rt.grad_opacity = o;
                     }
+                }
+                "wand" | "bucket" => {
+                    num_field(ui, "Tolerance", &mut self.rt.tol, 0.0..=255.0, "", "How different a colour can be and still count");
+                    crate::widgets::check(ui, &mut self.rt.contiguous, "Contiguous");
                 }
                 "dropper" => {
                     ui.label(widgets::faint("Click to pick the foreground colour, Alt+click the background"));
@@ -2045,8 +2401,28 @@ impl Develop {
         for (l, depth) in rows {
             self.layer_row(ui, &l, depth);
         }
+        // The layer being dragged follows the pointer.
+        if let (Some(d), Some(at)) = (egui::DragAndDrop::payload::<super::place::LayerDrag>(ui.ctx()), ui.ctx().pointer_latest_pos()) {
+            let name = self.layers().iter().find(|l| l["id"].as_str() == Some(d.0.as_str())).and_then(|l| l["name"].as_str()).unwrap_or("Layer").to_string();
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("layer-ghost")));
+            let g = painter.layout_no_wrap(name, FontId::proportional(13.0), TEXT);
+            let r = egui::Rect::from_min_size(at + egui::vec2(12.0, -14.0), g.size() + egui::vec2(16.0, 10.0));
+            painter.rect(r, CornerRadius::same(R), SEL, Stroke::new(1.0, LINE2), egui::StrokeKind::Inside);
+            painter.galley(r.min + egui::vec2(8.0, 5.0), g, TEXT);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
         // The developed photo under everything.
-        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
+        let (r, bg) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::hover());
+        let p = ui.painter();
+        if bg.dnd_hover_payload::<super::place::LayerDrag>().is_some() || bg.dnd_hover_payload::<super::place::StripDrag>().is_some() {
+            p.hline(r.x_range(), r.top(), Stroke::new(2.0, ACCENT));
+        }
+        if let Some(d) = super::place::LayerDrag::dropped(&bg) {
+            self.move_layer_to(&d.0, &super::place::Target::Bottom);
+        }
+        if let Some(d) = super::place::StripDrag::dropped(&bg) {
+            self.place_from_strip(d.0, super::place::Drop::Layer(super::place::Target::Bottom), ui.ctx());
+        }
         let p = ui.painter();
         theme::icon("develop", 14.0, MUTED).paint_at(ui, egui::Rect::from_center_size(egui::pos2(r.left() + 18.0, r.center().y), egui::vec2(14.0, 14.0)));
         p.text(egui::pos2(r.left() + 34.0, r.center().y), Align2::LEFT_CENTER, "Background (developed photo)", FontId::proportional(13.0), MUTED);
@@ -2100,8 +2476,53 @@ impl Develop {
         let id = l["id"].as_str().unwrap_or("").to_string();
         let on = self.rt.active.as_deref() == Some(&id);
         let hidden = rx::truthy(l, "hidden");
-        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click_and_drag());
         let p = ui.painter().clone();
+        // Drag a layer up or down (onto a group's lower half: into it); drop a filmstrip photo here to place it.
+        resp.dnd_set_drag_payload(super::place::LayerDrag(id.clone()));
+        let is_group = rx::kind_of(l) == "group";
+        let target = |at: Pos2| {
+            if at.y < r.center().y {
+                super::place::Target::Above(id.clone())
+            } else if is_group {
+                super::place::Target::Into(id.clone())
+            } else {
+                super::place::Target::Below(id.clone())
+            }
+        };
+        let dragging_layer = resp.dnd_hover_payload::<super::place::LayerDrag>().filter(|d| d.0 != id);
+        let dragging_photo = resp.dnd_hover_payload::<super::place::StripDrag>();
+        if dragging_layer.is_some() || dragging_photo.is_some() {
+            if let Some(at) = ui.ctx().pointer_latest_pos() {
+                let x0 = r.left() + depth as f32 * 14.0;
+                match target(at) {
+                    super::place::Target::Above(_) => {
+                        p.hline(x0..=r.right(), r.top(), Stroke::new(2.0, ACCENT));
+                    }
+                    super::place::Target::Below(_) => {
+                        p.hline(x0..=r.right(), r.bottom(), Stroke::new(2.0, ACCENT));
+                    }
+                    _ => {
+                        p.rect_stroke(r, CornerRadius::same(R), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+                    }
+                }
+            }
+        }
+        if let Some(d) = super::place::LayerDrag::dropped(&resp) {
+            if let Some(at) = ui.ctx().pointer_latest_pos().filter(|_| d.0 != id) {
+                let to = target(at);
+                self.move_layer_to(&d.0, &to);
+                self.rt.active = Some(d.0.clone());
+                return;
+            }
+        }
+        if let Some(d) = super::place::StripDrag::dropped(&resp) {
+            if let Some(at) = ui.ctx().pointer_latest_pos() {
+                let to = target(at);
+                self.place_from_strip(d.0, super::place::Drop::Layer(to), ui.ctx());
+                return;
+            }
+        }
         if on {
             p.rect_filled(r, CornerRadius::same(R), SEL);
         } else if resp.hovered() {
@@ -2125,7 +2546,14 @@ impl Develop {
         let chip = egui::Rect::from_min_size(egui::pos2(x, r.center().y - 12.0), egui::vec2(24.0, 24.0));
         let sel_layer = on && !self.rt.edit_mask;
         p.rect(chip, CornerRadius::same(3), WELL, Stroke::new(if sel_layer { 1.5 } else { 1.0 }, if sel_layer { ACCENT } else { LINE2 }), egui::StrokeKind::Inside);
-        if rx::kind_of(l) == "fill" && l["fillDef"]["type"].as_str() != Some("gradient") {
+        let thumb = if rx::kind_of(l) == "image" { l["image"]["src"].as_str().and_then(|src| self.rt.thumb(ui.ctx(), src)) } else { None };
+        if let Some(t) = thumb {
+            // A placed picture: the picture itself, as Photoshop's Layers panel shows it.
+            let sz = t.size_vec2();
+            let k = (chip.width() - 4.0) / sz.x.max(sz.y);
+            let tr = egui::Rect::from_center_size(chip.center(), sz * k);
+            p.image(t.id(), tr, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        } else if rx::kind_of(l) == "fill" && l["fillDef"]["type"].as_str() != Some("gradient") {
             p.rect_filled(chip.shrink(3.0), CornerRadius::same(2), color32(nums3(&l["fillDef"]["color"])));
         } else {
             theme::icon(kind_icon(l), 14.0, TEXT2).paint_at(ui, egui::Rect::from_center_size(chip.center(), egui::vec2(14.0, 14.0)));
