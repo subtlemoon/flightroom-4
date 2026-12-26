@@ -297,7 +297,7 @@ pub fn write_document(
     // The pictures image layers draw from: kept in the document if they'd be lost.
     let mut srcs: Vec<String> = Vec::new();
     for l in layers {
-        if let Some(s) = l["image"]["src"].as_str().filter(|s| s.starts_with("psd:") && l["kind"] == "image") {
+        if let Some(s) = l["image"]["src"].as_str().filter(|s| (s.starts_with("psd:") || s.starts_with("asset:")) && l["kind"] == "image") {
             if !srcs.iter().any(|x| x == s) {
                 srcs.push(s.to_string());
             }
@@ -305,6 +305,13 @@ pub fn write_document(
     }
     let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
     for src in &srcs {
+        // Placed pictures: the file as it was kept, so the document carries it along.
+        if src.starts_with("asset:") {
+            if let Some(b) = flightroom_engine::raster::asset_bytes(src) {
+                assets.push((src.clone(), b));
+            }
+            continue;
+        }
         if let Some(a) = psdwrite::asset(&doc, src) {
             assets.push((src.clone(), a.to_vec()));
         } else if let Some(l) = src.strip_prefix("psd:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| doc.layers.get(i)) {

@@ -411,6 +411,8 @@ fn run(
             ren.forget_masks();
             match open_photo(&mut ren, &id, &path, sidecar.as_deref(), &dirs) {
                 Ok((p, o)) => {
+                    // "psd:<layer>" pictures come from this document.
+                    flightroom_engine::raster::set_document(p.raw.psd.is_some().then(|| path.clone()));
                     photo = Some(p);
                     let _ = done.send(Done::Opened(Box::new(o)));
                 }
@@ -757,8 +759,6 @@ fn open_photo(
             (layers, notes, changed)
         })
         .filter(|p| !p.0.is_empty());
-    // "psd:<layer>" pictures come from this document.
-    flightroom_engine::raster::set_document(raw.psd.is_some().then(|| path.to_path_buf()));
     let geo = Geometry::new(
         info.width as f64,
         info.height as f64,
@@ -1091,6 +1091,7 @@ fn export_one(ren: &mut Renderer, max_tex: u32, it: &ExportItem, o: &ExportOpts,
     let file = p.raw.clone().unwrap_or_else(|| flightroom_core::library::photo_file(&p.id).to_string());
     let sidecar = flightroom_core::library::read_sidecar(std::path::Path::new(&p.sidecar)).ok().flatten();
     let (mut ph, opened) = open_photo(ren, &p.id, std::path::Path::new(&file), sidecar.as_deref(), dirs)?;
+    flightroom_engine::raster::set_document(ph.raw.psd.is_some().then(|| std::path::PathBuf::from(&file)));
     if let Some(pr) = opened.problem.filter(|_| it.settings.is_none()) {
         return Err(pr);
     }
@@ -1357,5 +1358,44 @@ mod tests {
             }
             println!("redraw round {round}: RAM {} MB", rss_mb());
         }
+    }
+}
+
+// --- Retouch: photos placed as layers ---------------------------------------------------
+
+/// Develops photos (RAW or not, with their sidecar's edits) on this thread, for
+/// placing in Retouch: each one upright, at most `edge` px on its long side, as
+/// 8-bit RGB. A graphics device is made for the first one and let go at the end.
+pub(super) fn develop_pictures(jobs: Vec<(PathBuf, Option<String>)>, edge: f64, mut each: impl FnMut(usize, Result<(u32, u32, Vec<u8>), String>)) {
+    let gpu = match Gpu::new(false).or_else(|_| Gpu::new(true)) {
+        Ok(g) => g,
+        Err(e) => {
+            for i in 0..jobs.len() {
+                each(i, Err(format!("No graphics: {e}")));
+            }
+            return;
+        }
+    };
+    let mut ren = Renderer::new(&gpu, false);
+    let (write, read) = crate::config::denoise_dirs();
+    let dirs = DenoiseDirs { write, read };
+    for (i, (file, sidecar)) in jobs.into_iter().enumerate() {
+        let r = (|| {
+            let id = file.to_string_lossy().to_string();
+            let (mut ph, opened) = open_photo(&mut ren, &id, &file, sidecar.as_deref(), &dirs)?;
+            if let Some(pr) = opened.problem {
+                return Err(pr);
+            }
+            let s = opened.settings;
+            if let Some(src) = ph.source(s.g("aiDenoise"), &dirs) {
+                ren.set_source(src);
+            }
+            let dn = ph.denoised.as_deref().filter(|_| ph.dn_shown > 0.0).map(|d| (d.as_slice(), ph.dn_shown as f32 / 100.0));
+            let mut last = None;
+            let mut parts = Parts { raw: &ph.raw, dn, last: &mut last };
+            let pic = export::export(&mut ren, &ph.info, &s, edge, gpu.max_tex, &mut parts, |_, _| {})?;
+            Ok((pic.w, pic.h, pic.rgb))
+        })();
+        each(i, r);
     }
 }

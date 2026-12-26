@@ -9,10 +9,12 @@ mod engine;
 mod grade;
 mod masking;
 mod photomenu;
+mod place;
 mod psdlayers;
 pub mod psdsave;
 mod retouch;
 mod rtmenu;
+mod rtselect;
 mod maskadjust;
 mod rpanel;
 mod scope;
@@ -776,6 +778,11 @@ impl Develop {
             .exact_size(64.0)
             .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 20, right: 16, top: 0, bottom: 0 }))
             .show(ui, |ui| self.bar(ui, sh));
+        if self.rt.on {
+            // Pictures to place: ready ones become layers; files dropped from Explorer start.
+            self.poll_place();
+            self.place_dropped(&ctx);
+        }
         if let Some(t) = self.rt.toast.take() {
             sh.say(t);
         }
@@ -800,7 +807,7 @@ impl Develop {
                 .show(ui, |ui| self.left_panel(ui, sh));
         }
         if show_right {
-            egui::Panel::right("dev-panel")
+            let side = egui::Panel::right("dev-panel")
                 .exact_size(PANEL)
                 .frame(egui::Frame::new().fill(BG2))
                 .show(ui, |ui| {
@@ -810,6 +817,12 @@ impl Develop {
                         self.panel(ui, sh);
                     }
                 });
+            // A photo let go beside the layers: placed above the active one.
+            if self.rt.on {
+                if let Some(d) = place::StripDrag::dropped(&side.response) {
+                    self.place_from_strip(d.0, place::Drop::Middle, &ctx);
+                }
+            }
         }
         if show_strip {
             egui::Panel::bottom("dev-strip")
@@ -871,6 +884,25 @@ impl Develop {
                 }
             }
             if self.rt.on {
+                match e {
+                    egui::Event::Copy => {
+                        self.rt_copy(&ctx, false);
+                        continue;
+                    }
+                    egui::Event::Cut => {
+                        self.rt_copy(&ctx, true);
+                        continue;
+                    }
+                    egui::Event::Paste(_) => {
+                        self.rt_paste();
+                        continue;
+                    }
+                    egui::Event::PasteImage(img) => {
+                        self.place_clipboard(&img, &ctx);
+                        continue;
+                    }
+                    _ => {}
+                }
                 // Space: held, the hand; tapped, zoom.
                 if let egui::Event::Key { key: Key::Space, pressed, repeat: false, .. } = e {
                     if pressed {
@@ -1643,7 +1675,12 @@ impl Develop {
                     origin + egui::vec2(slot as f32 * CELL + 4.0, 8.0),
                     egui::vec2(88.0, 88.0),
                 );
-                let resp = ui.interact(r, ui.scope_id().with(("dev-cell", k)), Sense::click());
+                // In Retouch a photo can be dragged onto the picture or the Layers panel (Place).
+                let sense = if self.rt.on { Sense::click_and_drag() } else { Sense::click() };
+                let resp = ui.interact(r, ui.scope_id().with(("dev-cell", k)), sense);
+                if self.rt.on {
+                    resp.dnd_set_drag_payload(place::StripDrag(k));
+                }
                 let is_picked = picked.contains(&p.id) && k != cur;
                 let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
                 painter.rect_filled(r, CornerRadius::same(R2), if is_picked { STAGE } else { WELL });
@@ -1715,6 +1752,22 @@ impl Develop {
         if let Some((k, m)) = clicked {
             if self.strip_click(k, m) {
                 self.go(sh, &ctx, k as isize);
+            }
+        }
+        // The photo being dragged follows the pointer.
+        if let (Some(d), Some(at)) = (egui::DragAndDrop::payload::<place::StripDrag>(&ctx), ctx.pointer_latest_pos()) {
+            if let Some(p) = self.list.get(d.0) {
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("strip-ghost")));
+                let r = egui::Rect::from_center_size(at + egui::vec2(0.0, -8.0), egui::vec2(72.0, 72.0));
+                if let Some(t) = sh.images.thumb(&ctx, p) {
+                    let a = t.size[0] as f32 / t.size[1] as f32;
+                    let sc = (r.width() / a).min(r.height());
+                    let tr = egui::Rect::from_center_size(r.center(), egui::vec2(sc * a, sc));
+                    painter.rect_filled(tr.expand(2.0), CornerRadius::same(R2), BG2);
+                    t.paint(&painter, tr);
+                    painter.rect_stroke(tr.expand(2.0), CornerRadius::same(R2), Stroke::new(1.5, ACCENT), egui::StrokeKind::Outside);
+                }
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             }
         }
     }

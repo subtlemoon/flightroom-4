@@ -248,6 +248,66 @@ pub fn psd_layer_rgba(path: &std::path::Path, src: &str) -> Option<(u32, u32, Ve
     (w > 0 && h > 0).then_some((w as u32, h as u32, rgba))
 }
 
+// --- placed pictures kept as files ---------------------------------------------------------
+//
+// A picture placed in Retouch (File > Place Embedded, a photo dragged from the
+// filmstrip, a file dropped on the window) is kept once as a file named by its
+// contents, and the layer only names it ("asset:<hash>.<ext>"), so undo steps and
+// saved settings stay small. A Retouch document also keeps a copy inside itself
+// (psdsave), read back when this computer hasn't got the file.
+
+static ASSET_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// Where placed pictures are kept (the app's data folder).
+pub fn set_asset_dir(dir: std::path::PathBuf) {
+    *ASSET_DIR.lock().unwrap() = Some(dir);
+}
+
+fn asset_path(src: &str) -> Option<std::path::PathBuf> {
+    let name = src.strip_prefix("asset:")?;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') {
+        return None;
+    }
+    Some(ASSET_DIR.lock().unwrap().clone()?.join(name))
+}
+
+/// Keeps an encoded picture (`ext`: "jpg" or "png") and gives the name a layer uses for it.
+pub fn add_asset(bytes: &[u8], ext: &str) -> Result<String, String> {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(bytes);
+    let hex: String = hash[..12].iter().map(|b| format!("{b:02x}")).collect();
+    let src = format!("asset:{hex}.{ext}");
+    let path = asset_path(&src).ok_or("No folder for placed pictures")?;
+    if !path.exists() {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension("part");
+        std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())?;
+    }
+    Ok(src)
+}
+
+/// A placed picture's file as it was kept: from the data folder, else from the
+/// Retouch document that carries a copy.
+pub fn asset_bytes(src: &str) -> Option<Vec<u8>> {
+    if let Some(b) = asset_path(src).and_then(|p| std::fs::read(p).ok()) {
+        return Some(b);
+    }
+    let doc = DOCUMENT.lock().unwrap().clone()?;
+    let bytes = std::fs::read(&doc).ok()?;
+    let d = flightroom_core::psd::Doc::parse(&bytes).ok()?;
+    let found = flightroom_core::psdwrite::assets(&d).into_iter().find(|(k, _)| k == src).map(|(_, b)| b.to_vec())?;
+    // Kept for next time (the document may be closed then).
+    if let Some(p) = asset_path(src) {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(p, &found);
+    }
+    Some(found)
+}
+
 /// A placed picture's pixels (premultiplied RGBA), decoded once and kept while in use.
 fn placed(src: &str) -> Option<Arc<Pixmap>> {
     static CACHE: OnceLock<Mutex<Vec<(String, Arc<Pixmap>)>>> = OnceLock::new();
@@ -271,6 +331,10 @@ fn placed(src: &str) -> Option<Arc<Pixmap>> {
     }
     let (w, h, rgba) = if let Some(path) = &doc {
         psd_layer_rgba(path, src)?
+    } else if src.starts_with("asset:") {
+        let img = image::load_from_memory(&asset_bytes(src)?).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        (w, h, img.into_raw())
     } else {
         let b64 = src.strip_prefix("data:")?.split_once(";base64,")?.1;
         let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?;
@@ -290,6 +354,20 @@ fn placed(src: &str) -> Option<Arc<Pixmap>> {
         c.remove(0);
     }
     Some(p)
+}
+
+/// A placed picture made small (at most `edge` px a side), as plain RGBA, for the Layers panel.
+pub fn thumbnail(src: &str, edge: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let p = placed(src)?;
+    let k = (edge as f64 / p.width().max(p.height()) as f64).min(1.0);
+    let (w, h) = (((p.width() as f64 * k).round() as u32).max(1), ((p.height() as f64 * k).round() as u32).max(1));
+    let small = shrink(&p, w, h);
+    let data = small.data().chunks_exact(4).flat_map(|c| {
+        let a = c[3] as u32;
+        let un = |v: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a / 2) / a).min(255) as u8 };
+        [un(c[0]), un(c[1]), un(c[2]), c[3]]
+    }).collect();
+    Some((w, h, data))
 }
 
 /// A placed picture as plain (not premultiplied) RGBA, as a Pattern Overlay reads it.
