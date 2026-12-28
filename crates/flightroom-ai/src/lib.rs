@@ -381,7 +381,15 @@ fn open(path: &Path, gpu: bool) -> Result<ort::session::Session, ort::Error> {
             if chip.is_empty() {
                 return Err(ort::Error::new("no graphics chip for AI here"));
             }
-            b = b.with_devices(chip, None)?;
+            // The subject model splits its data into 16 or 32 at once, more than the chip
+            // takes in one go (10), so those steps run on the processor. Their names
+            // are "/decoder/Split", "/decoder/Split_1" to "_58".
+            let mut options = Vec::new();
+            if path.file_name().is_some_and(|n| n == "birefnet.onnx") {
+                let steps: String = (1..=58).map(|n| format!("\n/decoder/Split_{n}")).collect();
+                options.push(("WebGpuExecutionProvider.forceCpuNodeNames".to_string(), format!("/decoder/Split{steps}")));
+            }
+            b = b.with_devices(chip, Some(&options))?;
         }
         #[cfg(windows)]
         {
