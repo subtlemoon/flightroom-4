@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - run: |
-          python3 -m venv v; . v/bin/activate; pip install -q onnxruntime==1.24.4 onnxruntime-ep-webgpu==0.6.0 numpy
+          python3 -m venv v; . v/bin/activate; pip install -q onnxruntime onnxruntime-ep-webgpu==0.6.0 numpy
           curl -fsSL https://github.com/subtlemoon/Flightroom/releases/download/ai-models-1/birefnet.onnx -o m.onnx
           cat > w.py <<'P'
           import onnxruntime as ort, numpy as np, sys, time, os
@@ -33,4 +33,5 @@ jobs:
           if a[0]=="cpu": np.save("cpu.npy",y)
           P
           go() { /usr/bin/time -l perl -e 'alarm 200; exec @ARGV' python3 w.py "$@" 2>&1 | grep -E "^RES|FAIL|rror|peak memory|maximum res" | cut -c1-500; echo; }
+          python3 -V; pip list 2>/dev/null | grep onnx
           go cpu; go gpu; go gpu storageBufferCacheMode=lazyRelease; go gpu storageBufferCacheMode=simple; go gpu storageBufferCacheMode=disabled; go gpu preferredLayout=NCHW
