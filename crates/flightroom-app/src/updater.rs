@@ -241,6 +241,9 @@ fn mac_installer(zip: &std::path::Path, reopen: bool) -> std::io::Result<std::pr
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    // Its own group, so it lives on when macOS clears up after the app.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     Ok(cmd)
 }
 

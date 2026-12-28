@@ -4,120 +4,28 @@ on:
     branches: [claude/project-thread-almi5t]
 permissions:
   contents: read
+  actions: read
 env:
   MACOSX_DEPLOYMENT_TARGET: "14.0"
 jobs:
-  build:
+  mac:
     runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-        with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: mac }
-      - name: Machine
-        run: sw_vers; sysctl -n machdep.cpu.brand_string hw.memsize hw.ncpu; system_profiler SPDisplaysDataType | head -30
-      - name: Runtime
-        run: |
-          curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz -o ort.tgz
-          echo "93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989  ort.tgz" | shasum -a 256 -c
-          mkdir ort && tar xzf ort.tgz -C ort --strip-components 2
-      - name: Build
-        run: |
-          time cargo build --release -p flightroom-app -p flightroom-engine
-          mkdir -p tests
-          cargo test --release --no-run --message-format=json -p flightroom-app -p flightroom-ai -p flightroom-core -p flightroom-engine | python3 -c "
-          import json,sys,shutil
-          for l in sys.stdin:
-              try: m=json.loads(l)
-              except ValueError: continue
-              if m.get('reason')=='compiler-artifact' and m.get('executable') and m['profile']['test']:
-                  n=m['target']['name']; shutil.copy(m['executable'],'tests/'+n); print(n)"
-          cp target/release/fr4 tests/
-      - name: Bundle
-        run: |
-          v=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys;print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='flightroom-app'))")
-          installer/mac-bundle.sh target/release/flightroom4 ort/libonnxruntime.dylib "$v" out
-      - run: tar czf lab.tgz tests out ort/libonnxruntime.dylib
-      - uses: actions/upload-artifact@v6
-        with: { name: lab, path: lab.tgz, retention-days: 2 }
-  photos:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Free sample photos (raw.pixls.us, CC0)
-        run: |
-          mkdir photos
-          curl -fsSL "https://raw.pixls.us/json/getrepository.php?set=all" -o all.json
-          python3 - <<'P'
-          import json,re,subprocess
-          rows=json.load(open('all.json'))['data']
-          got=0
-          for want in ('Z 7_2','EOS 80D','Z 6_2'):
-              hits=[r for r in rows if want in ' '.join(map(str,r[:3]))]
-              for r in hits: print([re.sub('<[^>]+>','',str(c))[:60] for c in r])
-              n=0
-              for r in hits:
-                  m=re.search(r'getfile.php/(\d+)/nice/',' '.join(map(str,r)))
-                  if not m or n>=2 or 'sRAW' in str(r[2]): continue
-                  f='photos/'+want.replace(' ','_')+'_'+m.group(1)+('.CR2' if 'EOS' in want else '.NEF')
-                  u=re.search(r'href=[\'"]([^\'"]*getfile.php/'+m.group(1)+r'/nice/[^\'"]+)',' '.join(map(str,r))).group(1)
-                  import urllib.parse
-                  u=urllib.parse.quote(u,safe=':/()%'); u=u if u.startswith('http') else 'https://raw.pixls.us/'+u.lstrip('/')
-                  print(u); subprocess.run(['curl','-fsSL',u,'-o',f]); n+=1
-          P
-          ls -la photos
-      - uses: actions/upload-artifact@v6
-        with: { name: photos, path: photos, retention-days: 2 }
-  unit:
-    needs: build
-    runs-on: macos-15
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v6
-        with: { name: lab }
-      - run: |
-          tar xzf lab.tgz
-          for t in flightroom_core flightroom_engine flightroom_ai flightroom4 gear_parity; do
-            d=crates/flightroom-core; [ $t = flightroom_engine ] && d=crates/flightroom-engine; [ $t = flightroom_ai ] && d=crates/flightroom-ai; [ $t = flightroom4 ] && d=crates/flightroom-app
-            [ -f tests/$t ] || { echo "no $t"; continue; }
-            echo "== $t"; (cd $d && ../../tests/$t 2>&1 | tail -30)
-          done
-  ai:
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [gpu, all, gpu-nn]
-    steps:
+        with: { name: lab, run-id: 52370873934, github-token: '${{ github.token }}' }
       - uses: actions/download-artifact@v6
-        with: { name: lab }
-      - run: |
-          tar xzf lab.tgz; mkdir ai; cp ort/libonnxruntime.dylib ai/
-          for f in scunet.onnx birefnet.onnx ade20k.onnx selfie_multiclass.onnx; do curl -fsSL https://github.com/subtlemoon/Flightroom/releases/download/ai-models-1/$f -o ai/$f; done
-          for m in scunet selfie ade20k birefnet; do
-            FR4_COREML=${{ matrix.mode }} FR4_AI=$PWD/ai FR4_MODEL=$m perl -e 'alarm 400; exec @ARGV' tests/flightroom_ai speed --ignored --nocapture 2>&1 | grep -v "^$" | tail -8 | cut -c1-400
-          done
-          du -sh ai/coreml || true
-  window:
-    needs: [build, photos]
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/download-artifact@v6
-        with: { name: lab }
-      - uses: actions/download-artifact@v6
-        with: { name: photos, path: photos }
+        with: { name: photos, path: photos, run-id: 52370873934, github-token: '${{ github.token }}' }
+      - run: tar xzf lab.tgz
       - name: Install as a person would
         run: |
-          tar xzf lab.tgz
           (cd out && python3 -m http.server 8123 >/dev/null 2>&1 &) ; sleep 2
           curl -fsSL http://localhost:8123/install.sh | FLIGHTROOM_FROM=http://localhost:8123 FLIGHTROOM_NO_OPEN=1 sh
           ls -la /Applications | grep -i flight
           spctl -a -vv "/Applications/Flightroom 4.0.app" 2>&1 || true
+        if: always()
       - name: The real window
         run: |
           shot() { sleep "$2"; screencapture -x -t jpg /tmp/$1.jpg; sips -Z 1600 -s formatOptions 60 /tmp/$1.jpg --out /tmp/$1.jpg >/dev/null; p=$(pgrep -x flightroom4); echo "MEM $1 $(footprint -p $p 2>/dev/null | grep -i 'phys_footprint\|Footprint:' | head -2 | tr '\n' ' ') rss $(ps -o rss= -p $p)"; echo "IMG $1"; base64 -i /tmp/$1.jpg | fold -w 1000 | sed "s/^/B64 $1 /"; echo; }
@@ -141,3 +49,19 @@ jobs:
             osascript -e 'quit app "Flightroom 4.0"' || true; sleep 3; pkill -x flightroom4 || true
           done
           cat "$d"/logs/* 2>/dev/null | tail -40; cat "$d/update.log" | tail; ls ~/Library/Logs/DiagnosticReports 2>/dev/null
+        if: always()
+      - run: |
+          for t in flightroom_core flightroom_engine flightroom_ai flightroom4 gear_parity; do
+            d=crates/flightroom-core; [ $t = flightroom_engine ] && d=crates/flightroom-engine; [ $t = flightroom_ai ] && d=crates/flightroom-ai; [ $t = flightroom4 ] && d=crates/flightroom-app
+            [ -f tests/$t ] || { echo "no $t"; continue; }
+            echo "== $t"; (cd $d && ../../tests/$t 2>&1 | tail -30)
+          done
+        if: always()
+      - run: |
+          mkdir ai; cp ort/libonnxruntime.dylib ai/
+          for f in scunet.onnx birefnet.onnx ade20k.onnx selfie_multiclass.onnx; do curl -fsSL https://github.com/subtlemoon/Flightroom/releases/download/ai-models-1/$f -o ai/$f; done
+          for m in scunet selfie ade20k birefnet; do
+            FR4_COREML=gpu FR4_AI=$PWD/ai FR4_MODEL=$m perl -e 'alarm 400; exec @ARGV' tests/flightroom_ai speed --ignored --nocapture 2>&1 | grep -v "^$" | tail -8 | cut -c1-400
+          done
+          du -sh ai/coreml || true
+        if: always()

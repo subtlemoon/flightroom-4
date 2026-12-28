@@ -145,3 +145,26 @@ FR4_DATA=data cargo test --release        # add FR4_SOFTWARE=1 without a graphic
 The test passes when 4.0 makes the same draws with the same uniforms and
 tables as 3.x, and its pictures are within one 8-bit step (grain, a sine hash
 each graphics chip computes its own way, is compared by its statistics).
+
+## On a Mac
+
+The same app for Macs with an Apple chip, macOS 14 or later. To install it,
+paste this into Terminal:
+
+```
+curl -fsSL https://github.com/subtlemoon/flightroom-4/releases/download/mac/install.sh | sh
+```
+
+- What differs from Windows is in `crates/flightroom-app/src/native.rs`: the
+  names of keys and places, trackpad gestures, notifications.
+- The engine draws with Metal. AI runs through Core ML, and a model whose first
+  Core ML answer doesn't match the processor's is run on the processor instead
+  (`Ai::checked` in `crates/flightroom-ai`).
+- `.github/workflows/mac.yml` tests and builds it on every push to main.
+  Starting it by hand with "publish" ticked puts it on this repo's `mac`
+  prerelease, which Macs install and update from. The Windows app reads the
+  `flightroom-4` prerelease of the Flightroom repo instead, so publishing one
+  never touches the other.
+- The app is signed without an Apple developer account, so a copy downloaded in
+  a browser is blocked until it's allowed in System Settings > Privacy &
+  Security. The Terminal line above avoids that.
