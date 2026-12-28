@@ -288,7 +288,7 @@ impl Ai {
         if !self.gpu_for(model) {
             return run(&s, shape, data);
         }
-        match run(&s, shape.clone(), data.clone()) {
+        match run(&s, shape.clone(), data.clone()).and_then(|r| self.checked(model, &shape, &data, r)) {
             Ok(r) => Ok(r),
             Err(e) => {
                 eprintln!("[ai] {model} failed on the graphics card: {e}; using the processor");
@@ -299,10 +299,49 @@ impl Ai {
         }
     }
 
+    /// A Mac's Core ML has given wrong answers on some macOS versions, without an
+    /// error. So a model's first answer there is compared with the processor's, once
+    /// per macOS version (noted beside the models); an Err moves it to the processor.
+    fn checked(&self, model: &str, shape: &[i64], data: &[f32], r: (Vec<i64>, Vec<f32>)) -> Result<(Vec<i64>, Vec<f32>), String> {
+        if !cfg!(target_os = "macos") {
+            return Ok(r);
+        }
+        let note = self.dir.join("coreml").join(format!("{model}.checked"));
+        let os = std::process::Command::new("sw_vers").arg("-productVersion").output().map_err(|e| e.to_string())?;
+        let os = String::from_utf8_lossy(&os.stdout).trim().to_string();
+        let kept = std::fs::read_to_string(&note).unwrap_or_default();
+        if kept == format!("{os} ok") {
+            return Ok(r);
+        }
+        let bad = || format!("Core ML's answer is wrong on macOS {os}");
+        if kept == format!("{os} wrong") {
+            return Err(bad());
+        }
+        let cpu = Mutex::new(open(&self.dir.join(model), false).map_err(|e| e.to_string())?);
+        let ok = alike(&run(&cpu, shape.to_vec(), data.to_vec())?.1, &r.1);
+        let _ = std::fs::create_dir_all(self.dir.join("coreml"));
+        let _ = std::fs::write(&note, format!("{os} {}", if ok { "ok" } else { "wrong" }));
+        if ok { Ok(r) } else { Err(bad()) }
+    }
+
     /// Frees the models (they take a lot of memory); they load again when needed.
     pub fn release(&self) {
         self.sessions.lock().unwrap().clear();
     }
+}
+
+/// Whether two answers of a model are the same but for rounding: how far apart
+/// they are on average, against how much the right one varies.
+fn alike(want: &[f32], got: &[f32]) -> bool {
+    if want.len() != got.len() || want.is_empty() {
+        return false;
+    }
+    let n = want.len() as f64;
+    let mean = want.iter().map(|&v| v as f64).sum::<f64>() / n;
+    let spread = want.iter().map(|&v| (v as f64 - mean).abs()).sum::<f64>() / n;
+    let off = want.iter().zip(got).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>() / n;
+    // (NaN compares false: not alike.)
+    off <= 0.05 * spread + 0.002
 }
 
 /// Core ML: Apple's graphics chip (and Neural Engine). It turns a model into its
@@ -1427,6 +1466,17 @@ pub mod gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrong_answers_are_told_from_rounding() {
+        let want: Vec<f32> = (0..1000).map(|k| (k % 100) as f32 / 100.0).collect();
+        assert!(alike(&want, &want.iter().map(|v| v + 0.004).collect::<Vec<_>>()));
+        // Scrambled, flat, or not numbers at all.
+        assert!(!alike(&want, &want.iter().rev().copied().collect::<Vec<_>>()));
+        assert!(!alike(&want, &vec![0.5; 1000]));
+        assert!(!alike(&want, &vec![f32::NAN; 1000]));
+        assert!(!alike(&want, &want[1..]));
+    }
 
     #[test]
     fn mask_pictures_are_checked() {

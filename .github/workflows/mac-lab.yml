@@ -8,7 +8,7 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "14.0"
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -58,10 +58,12 @@ jobs:
               for r in hits: print([re.sub('<[^>]+>','',str(c))[:60] for c in r])
               n=0
               for r in hits:
-                  m=re.search(r'href=[\'"]([^\'"]+\.(?:NEF|CR2|nef|cr2))[\'"]',' '.join(map(str,r)))
-                  if not m or n>=2: continue
-                  u=m.group(1); u=u if u.startswith('http') else 'https://raw.pixls.us/'+u.lstrip('/')
-                  f='photos/'+u.rsplit('/',1)[1].replace('%20','_')
+                  m=re.search(r'getfile.php/(\d+)/nice/',' '.join(map(str,r)))
+                  if not m or n>=2 or 'sRAW' in str(r[2]): continue
+                  f='photos/'+want.replace(' ','_')+'_'+m.group(1)+('.CR2' if 'EOS' in want else '.NEF')
+                  u=re.search(r'href=[\'"]([^\'"]*getfile.php/'+m.group(1)+r'/nice/[^\'"]+)',' '.join(map(str,r))).group(1)
+                  import urllib.parse
+                  u=urllib.parse.quote(u,safe=':/()%'); u=u if u.startswith('http') else 'https://raw.pixls.us/'+u.lstrip('/')
                   print(u); subprocess.run(['curl','-fsSL',u,'-o',f]); n+=1
           P
           ls -la photos
@@ -69,7 +71,7 @@ jobs:
         with: { name: photos, path: photos, retention-days: 2 }
   unit:
     needs: build
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
@@ -84,7 +86,7 @@ jobs:
           done
   ai:
     needs: build
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -102,7 +104,7 @@ jobs:
           du -sh ai/coreml || true
   window:
     needs: [build, photos]
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v6
