@@ -10,8 +10,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
       - run: |
-          python3 -m venv v; . v/bin/activate; pip install -q onnxruntime onnxruntime-ep-webgpu==0.6.0 numpy
+          python3 -m venv v; . v/bin/activate; pip install -q onnxruntime==1.24.4 onnxruntime-ep-webgpu==0.6.0 numpy
           curl -fsSL https://github.com/subtlemoon/Flightroom/releases/download/ai-models-1/birefnet.onnx -o m.onnx
           cat > w.py <<'P'
           import onnxruntime as ort, numpy as np, sys, time, os
