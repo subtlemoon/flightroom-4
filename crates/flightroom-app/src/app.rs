@@ -5,6 +5,7 @@ use crate::cull::Cull;
 use crate::develop::Develop;
 use crate::images::Images;
 use crate::library_view::{Action, Library};
+use crate::native::MAC;
 use crate::theme::*;
 use crate::widgets;
 use egui::{Stroke, Ui};
@@ -102,6 +103,7 @@ pub struct App {
     resume_develop: bool,
     /// The window as it is (its size and place kept from before it was maximized).
     window: Option<crate::config::Window>,
+    control_click: crate::native::ControlClick,
 }
 
 #[derive(Default)]
@@ -266,6 +268,7 @@ impl App {
             link: FolderLink::default(),
             resume_develop,
             window: None,
+            control_click: Default::default(),
         }
         .linked()
     }
@@ -436,14 +439,24 @@ impl App {
             .show(ui, |ui| {
                 let rect = ui.max_rect();
                 ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE));
-                let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                let drag = ui.interact(egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 138.0, rect.bottom())), ui.scope_id().with("drag"), egui::Sense::click_and_drag());
+                let (max, full) = ui.ctx().input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
+                let buttons = if MAC { 0.0 } else { 138.0 };
+                let drag = ui.interact(egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - buttons, rect.bottom())), ui.scope_id().with("drag"), egui::Sense::click_and_drag());
+                #[cfg(target_os = "macos")]
                 if drag.double_clicked() {
+                    crate::native::zoom_window();
+                }
+                if drag.double_clicked() && !MAC {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
                 } else if drag.drag_started() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                ui.painter().text(egui::pos2(rect.left() + 14.0, rect.center().y), egui::Align2::LEFT_CENTER, "Flightroom", egui::FontId::proportional(12.0), MUTED);
+                // A Mac's window keeps its own buttons at the left (none in full screen).
+                let left = if MAC && !full { 78.0 } else { 14.0 };
+                ui.painter().text(egui::pos2(rect.left() + left, rect.center().y), egui::Align2::LEFT_CENTER, "Flightroom", egui::FontId::proportional(12.0), MUTED);
+                if MAC {
+                    return;
+                }
                 let mut x = rect.right() - 46.0 * 3.0;
                 for (i, tip) in [(0, "Minimize"), (1, if max { "Restore" } else { "Maximize" }), (2, "Close")] {
                     let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(46.0, rect.height()));
@@ -493,6 +506,10 @@ impl App {
 
     /// The window has no Windows frame, so its edges resize it (5 px in from each edge).
     fn resize_edges(&self, ctx: &egui::Context) {
+        // A Mac's window resizes by itself.
+        if MAC {
+            return;
+        }
         if ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
             return;
         }
@@ -827,9 +844,10 @@ impl App {
         update_row(ui, |ui| {
             ui.label(egui::RichText::new("Run on").color(MUTED));
         }, |ui| {
-            let label = match prefer.as_str() { "gpu" => "Graphics card", "cpu" => "Processor", _ => "Automatic" };
+            let card = if MAC { "Graphics chip" } else { "Graphics card" };
+            let label = match prefer.as_str() { "gpu" => card, "cpu" => "Processor", _ => "Automatic" };
             crate::widgets::Dd::from_id_salt("set-ai-run").selected_text(label).show_ui(ui, |ui| {
-                for (k, n) in [("auto", "Automatic"), ("gpu", "Graphics card"), ("cpu", "Processor")] {
+                for (k, n) in [("auto", "Automatic"), ("gpu", card), ("cpu", "Processor")] {
                     if crate::widgets::Item::new(n).checked(prefer == k).show(ui) {
                         prefer = k.into();
                     }
@@ -843,9 +861,13 @@ impl App {
             }
         }
         let dev = st.device.clone().unwrap_or_else(|| "processor".into());
-        small_p(ui, &format!("Now on the {dev}. Automatic uses a separate graphics card when the computer has one, and the processor otherwise: graphics built into the processor are faster at it, but can flicker or crash while a mask is worked out."));
+        if MAC {
+            small_p(ui, &format!("Now on the {}. Automatic uses your Mac's graphics chip.", dev.replace("card", "chip")));
+        } else {
+            small_p(ui, &format!("Now on the {dev}. Automatic uses a separate graphics card when the computer has one, and the processor otherwise: graphics built into the processor are faster at it, but can flicker or crash while a mask is worked out."));
+        }
         if !st.on_cpu.is_empty() {
-            small_p(ui, "Your graphics card turned down some models, so those run on the processor.");
+            small_p(ui, if MAC { "Your graphics chip turned down some models, so those run on the processor." } else { "Your graphics card turned down some models, so those run on the processor." });
         }
         let names = [("subject", "Subject"), ("landscape", "Sky and landscape"), ("people", "People and skin"), ("denoise", "Denoise"), ("grade", "Grade by mood")];
         let mut lines = Vec::new();
@@ -861,7 +883,7 @@ impl App {
         if let Some(e) = &st.error {
             small_p(ui, &format!("Couldn't check for models: {e}"));
         }
-        small_p(ui, &format!("Models folder (shared with Flightroom 3.x): {}", config::models_dir().display()));
+        small_p(ui, &format!("Models folder{}: {}", if MAC { "" } else { " (shared with Flightroom 3.x)" }, config::models_dir().display()));
     }
 
     /// App updates (3.x UpdatesCard): version, status, Check now / Restart now.
@@ -893,7 +915,7 @@ impl App {
         if restart && self.updates.install(true) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        small_p(ui, "Fixes download in the background and install when you close the app. 4.0 updates on its own, separate from Flightroom 3.x.");
+        small_p(ui, if MAC { "Fixes download in the background and install when you close the app." } else { "Fixes download in the background and install when you close the app. 4.0 updates on its own, separate from Flightroom 3.x." });
     }
 
     /// Culling (3.x CullingCard): the rating and zoom keys, zoom amount, auto-advance, the thumbnail cache.
@@ -1039,7 +1061,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(egui::RichText::new("Thumbnail cache").color(TEXT));
-                ui.label(widgets::small(format!("{} on disk · {:.0} MB on the graphics card now", fmt_bytes(bytes), self.sh.images.gpu_bytes() as f64 / 1e6)));
+                ui.label(widgets::small(format!("{} on disk · {:.0} MB in graphics memory now", fmt_bytes(bytes), self.sh.images.gpu_bytes() as f64 / 1e6)));
             });
         }, |ui| {
             clear = ui.add_enabled_ui(bytes > 0, |ui| widgets::btn(ui, None, "Clear", widgets::Kind::Normal, true)).inner.clicked();
@@ -1098,7 +1120,11 @@ impl App {
                             if toggle_big(ui, &mut self.sh.cfg.ai_notify, "Tell me when an AI job is done") {
                                 self.sh.cfg.save();
                             }
-                            small_p(ui, "When AI Denoise, an AI mask, an AI grade or an AI download finishes while you're in another window, Windows shows a notification and Flightroom's taskbar button flashes. Nothing shows while Flightroom is in front.");
+                            small_p(ui, if MAC {
+                                "When AI Denoise, an AI mask, an AI grade or an AI download finishes while you're in another app, your Mac shows a notification and Flightroom bounces in the Dock. Nothing shows while Flightroom is in front."
+                            } else {
+                                "When AI Denoise, an AI mask, an AI grade or an AI download finishes while you're in another window, Windows shows a notification and Flightroom's taskbar button flashes. Nothing shows while Flightroom is in front."
+                            });
                         });
                         widgets::card(ui, |ui| self.ai_card(ui));
                         widgets::card(ui, |ui| {
@@ -1143,7 +1169,11 @@ impl App {
                         widgets::card(ui, |ui| {
                             sec_title(ui, "About Flightroom 4.0");
                             muted_p(ui, &format!("Version {}. The all-Rust rebuild: Library, Culling, Develop with masks, looks, presets and AI, Retouch with layers and Photoshop documents, Export, and your gear.", env!("CARGO_PKG_VERSION")));
-                            muted_p(ui, "It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars and edits in your sidecars.");
+                            muted_p(ui, if MAC {
+                                "Stars and edits are kept in sidecars beside your photos, the same ones Lightroom and Flightroom on Windows read and write."
+                            } else {
+                                "It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars and edits in your sidecars."
+                            });
                             small_p(ui, &format!("Its files: {}", config::data_dir().display()));
                         });
                         ui.label(widgets::small("Specs and compatibility data are a starting point. Check the maker's website before buying."));
@@ -1158,9 +1188,9 @@ impl App {
     fn export_backup(&mut self) -> String {
         let name = format!("flightroom-backup-{}.json", chrono::Local::now().format("%Y-%m-%d"));
         let text = serde_json::to_string_pretty(&self.gear.g.state).unwrap_or_default();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let path = rfd::FileDialog::new().set_file_name(&name).add_filter("Backup", &["json"]).save_file();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let path = std::env::var_os("FR4_SAVE_FILE").map(PathBuf::from);
         let _ = &name;
         match path {
@@ -1173,9 +1203,9 @@ impl App {
     }
 
     fn import_backup(&mut self) -> String {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let path = rfd::FileDialog::new().add_filter("Backup", &["json"]).pick_file();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let path = std::env::var_os("FR4_PICK_FILE").map(PathBuf::from);
         let Some(p) = path else { return String::new() };
         let data: Option<serde_json::Value> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -1246,6 +1276,12 @@ fn fmt_bytes(b: u64) -> String {
 
 impl eframe::App for App {
     /// A downloaded update installs silently once the window has closed.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if MAC {
+            self.control_click.apply(&mut raw.events);
+        }
+    }
+
     fn on_exit(&mut self) {
         self.remember();
         self.updates.install(false);
@@ -1372,14 +1408,14 @@ pub fn pick_folder() -> Option<String> {
 }
 
 pub fn pick_folder_titled(title: &str) -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         rfd::FileDialog::new()
             .set_title(title)
             .pick_folder()
             .map(|p| p.to_string_lossy().to_string())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = title;
         std::env::var("FR4_PICK").ok()
@@ -1393,6 +1429,14 @@ mod shots {
     use super::*;
 
     fn rss_mb() -> u64 {
+        #[cfg(target_os = "macos")]
+        return crate::native::memory_mb();
+        #[cfg(not(target_os = "macos"))]
+        rss_mb_linux()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn rss_mb_linux() -> u64 {
         #[cfg(target_os = "linux")]
         extern "C" {
             fn malloc_trim(pad: usize) -> i32;
@@ -1601,7 +1645,7 @@ mod shots {
                     let _ = h.render();
                 }
             }
-            println!("develop round {round}: RAM {} MB, egui textures {}, threads {}", rss_mb(), h.ctx.tex_manager().read().allocated().count(), std::fs::read_dir("/proc/self/task").unwrap().count());
+            println!("develop round {round}: RAM {} MB, egui textures {}, threads {}", rss_mb(), h.ctx.tex_manager().read().allocated().count(), std::fs::read_dir("/proc/self/task").map_or(0, |d| d.count()));
         }
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::E);
         check(&mut h, "retouch");

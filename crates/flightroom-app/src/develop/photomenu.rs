@@ -151,7 +151,7 @@ impl Develop {
         if many == 0 {
             menu_sep(ui);
             let file = p.raw.clone().or(p.jpeg.clone()).unwrap_or_else(|| library::photo_file(&p.id).to_string());
-            if Item::new("Show in Explorer").icon("folder").show(ui) {
+            if Item::new(crate::native::SHOW_IN).icon("folder").show(ui) {
                 crate::cull::reveal(&file);
             }
             if Item::new("Copy file path").icon("copy").show(ui) {

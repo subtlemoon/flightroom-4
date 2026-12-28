@@ -356,12 +356,12 @@ impl Develop {
 
     /// File > Place Embedded: asks for pictures (Windows' own file picker).
     pub(super) fn place_files(&mut self, ctx: &egui::Context) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let picked: Vec<PathBuf> = {
             let exts: Vec<&str> = JPEG_EXTS.iter().chain(flightroom_core::formats::IMAGE_EXTS).chain(RAW_EXTS).map(|e| e.trim_start_matches('.')).collect();
             rfd::FileDialog::new().set_title("Place Embedded").add_filter("Pictures, RAW and Photoshop files", &exts).pick_files().unwrap_or_default()
         };
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let picked: Vec<PathBuf> = {
             let _ = JPEG_EXTS;
             std::env::var("FR4_PLACE_FILES").map(|v| v.split('|').filter(|s| !s.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()

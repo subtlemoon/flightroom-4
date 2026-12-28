@@ -36,7 +36,25 @@ pub const R: u8 = 6;
 pub const R2: u8 = 8;
 pub const R3: u8 = 12;
 
-/// The fonts: Segoe UI Variable on Windows (as 3.x), else Segoe UI, else egui's own.
+/// San Francisco, a Mac's own font. One file holds every weight, so it's read
+/// once and both of ours come from it.
+#[cfg(target_os = "macos")]
+fn mac_fonts() -> Option<[FontData; 2]> {
+    let all: &'static [u8] = Box::leak(std::fs::read("/System/Library/Fonts/SFNS.ttf").ok()?.into_boxed_slice());
+    Some([400.0, 600.0].map(|w| {
+        let mut d = FontData::from_static(all);
+        // Its small-text shapes: the window's text is 12 to 24 px.
+        d.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", w), (b"opsz", 17.0)]);
+        d
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_fonts() -> Option<[FontData; 2]> {
+    None
+}
+
+/// The fonts: Segoe UI Variable on Windows (as 3.x), else Segoe UI; San Francisco on a Mac; else egui's own.
 pub fn fonts(ctx: &egui::Context) {
     let mut f = FontDefinitions::default();
     let try_load = |paths: &[&str]| paths.iter().find_map(|p| std::fs::read(p).ok());
@@ -44,12 +62,16 @@ pub fn fonts(ctx: &egui::Context) {
     let at = |n: &str| format!("{windir}\\Fonts\\{n}");
     let regular = try_load(&[&at("SegUIVar.ttf"), &at("segoeui.ttf"), "/usr/share/fonts/opentype/inter/Inter-Regular.otf"]);
     let semibold = try_load(&[&at("seguisb.ttf"), "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf"]);
+    let (regular, semibold) = match mac_fonts() {
+        Some([r, s]) => (Some(r), Some(s)),
+        None => (regular.map(FontData::from_owned), semibold.map(FontData::from_owned)),
+    };
     if let Some(b) = regular {
-        f.font_data.insert("ui".into(), Arc::new(FontData::from_owned(b)));
+        f.font_data.insert("ui".into(), Arc::new(b));
         f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "ui".into());
     }
     if let Some(b) = semibold {
-        f.font_data.insert("ui-semibold".into(), Arc::new(FontData::from_owned(b)));
+        f.font_data.insert("ui-semibold".into(), Arc::new(b));
         let mut fam = vec!["ui-semibold".to_string()];
         fam.extend(f.families[&FontFamily::Proportional].iter().cloned());
         f.families.insert(FontFamily::Name("semibold".into()), fam);
@@ -58,7 +80,7 @@ pub fn fonts(ctx: &egui::Context) {
         f.families.insert(FontFamily::Name("semibold".into()), fam);
     }
     // Stars (★) and the like, from Segoe UI Symbol when there.
-    if let Some(b) = try_load(&[&at("seguisym.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]) {
+    if let Some(b) = try_load(&[&at("seguisym.ttf"), "/System/Library/Fonts/Apple Symbols.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]) {
         f.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(b)));
         for fam in f.families.values_mut() {
             fam.push("symbols".into());

@@ -12,6 +12,7 @@ mod gearui;
 mod icons;
 mod images;
 mod library_view;
+mod native;
 mod notify;
 mod startup;
 mod theme;
@@ -24,11 +25,16 @@ fn main() {
     // graphics setup at a time, so a driver that crashes can't stop 4.0 opening.
     let mode = match startup::child_mode() {
         Some(m) => m,
+        // A Mac has one graphics driver, Apple's: nothing to watch for.
+        None if native::MAC => startup::direct_mode(),
         None if (cfg!(debug_assertions) && std::env::var_os("FR4_GUARD").is_none()) || std::env::var_os("FR4_NO_GUARD").is_some() => startup::direct_mode(),
         None => return startup::guard(),
     };
     if let Err(e) = run(mode) {
         eprintln!("window failed ({}): {e}", mode.key);
+        if native::MAC {
+            startup::message(&format!("Flightroom 4.0 couldn't open its window.\n\n{e}"));
+        }
         std::process::exit(3);
     }
 }
@@ -40,8 +46,12 @@ fn run(mode: startup::Mode) -> eframe::Result {
         .with_app_id(config::ID)
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 600.0])
-        // Flightroom draws its own title bar (as 3.x).
-        .with_decorations(false);
+        // Flightroom draws its own title bar (as 3.x); on a Mac, under the
+        // window's own red, yellow and green buttons.
+        .with_decorations(native::MAC)
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     // The window as it was left: its size and place, maximized or full screen.
     if let Some(w) = config::Config::load().window {
         if w.w >= 960.0 && w.h >= 600.0 {

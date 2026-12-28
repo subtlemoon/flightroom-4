@@ -1176,7 +1176,7 @@ impl Develop {
         let image = json!({ "src": src, "w": b[2] - b[0], "h": b[3] - b[1], "x0": b[0] as f64 / fw, "y0": b[1] as f64 / fh, "x1": b[2] as f64 / fw, "y1": b[3] as f64 / fh });
         let l = rx::new_layer(&[], id, Some("Copied photo".into()), "image", json!({ "image": image }));
         self.rt.clip = Some((l, self.rt.ow, self.rt.oh));
-        self.rt.say("The photo is copied: Ctrl+V pastes it as a layer, here or in another document");
+        self.rt.say(crate::native::t("The photo is copied: Ctrl+V pastes it as a layer, here or in another document"));
     }
 
     /// Ctrl+V: the layer copied last, above the active one.
@@ -1631,7 +1631,7 @@ impl Develop {
             return;
         }
         if sourced && self.rt.clone_src.is_none() {
-            self.rt.say("Alt+click the spot to copy from first");
+            self.rt.say(crate::native::t("Alt+click the spot to copy from first"));
             return;
         }
         let Some(t) = self.paint_target(tool) else { return };
@@ -2091,7 +2091,7 @@ impl Develop {
 
 fn num_field(ui: &mut Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, suffix: &str, tip: &str) -> bool {
     ui.label(widgets::dim(label));
-    let r = ui.add(egui::DragValue::new(v).range(range).suffix(suffix).speed(0.5).max_decimals(0)).on_hover_text(tip);
+    let r = ui.add(egui::DragValue::new(v).range(range).suffix(suffix).speed(0.5).max_decimals(0)).on_hover_text(crate::native::t(tip));
     ui.add_space(10.0);
     r.changed()
 }
@@ -2163,7 +2163,7 @@ impl Develop {
             match tool {
                 "clone" | "heal" => {
                     crate::widgets::check(ui, &mut self.rt.aligned, "Aligned");
-                    ui.label(widgets::faint("Alt+click sets the source"));
+                    ui.label(widgets::faint(crate::native::t("Alt+click sets the source")));
                 }
                 "spot" => {
                     ui.label(widgets::faint("Paint over a spot: its source is found for you"));
@@ -2205,7 +2205,7 @@ impl Develop {
                     crate::widgets::check(ui, &mut self.rt.contiguous, "Contiguous");
                 }
                 "dropper" => {
-                    ui.label(widgets::faint("Click to pick the foreground colour, Alt+click the background"));
+                    ui.label(widgets::faint(crate::native::t("Click to pick the foreground colour, Alt+click the background")));
                 }
                 "move" => {
                     if self.rt.xform.is_some() {
@@ -2217,7 +2217,7 @@ impl Develop {
                         }
                         ui.label(widgets::faint("Drag inside to move, a handle to size (Shift: freely), outside to turn"));
                     } else {
-                        if ui.button("Free Transform").on_hover_text("Ctrl+T").clicked() {
+                        if ui.button("Free Transform").on_hover_text(crate::native::t("Ctrl+T")).clicked() {
                             self.start_transform();
                         }
                         for (label, deg, sx, sy) in [("Rotate 90° left", -90.0, 1.0, 1.0), ("Rotate 90° right", 90.0, 1.0, 1.0), ("Flip Horizontal", 0.0, -1.0, 1.0), ("Flip Vertical", 0.0, 1.0, -1.0)] {
@@ -2744,7 +2744,7 @@ impl Develop {
                 "group" => "A group: its blend mode, opacity and mask apply to the layers in it.",
                 "photo" => "A copy of the developed photo: Develop changes flow through it.",
                 "text" => "Click the words with the Type tool (T) to change them; the bar at the top sets the font.",
-                "shape" => "Ctrl+T sizes and turns it.",
+                "shape" => if crate::native::MAC { "⌘T sizes and turns it." } else { "Ctrl+T sizes and turns it." },
                 _ => "Paint on it with the brushes; a mask (the button under Layers) hides parts of it.",
             }));
         }
@@ -3046,7 +3046,7 @@ impl Develop {
                         let t = text.clone();
                         self.change_layer(id, move |l| l["text"]["text"] = json!(t), false);
                     }
-                    if widgets::primary(ui, "Done").on_hover_text("Ctrl+Enter or Escape").clicked() {
+                    if widgets::primary(ui, "Done").on_hover_text(crate::native::t("Ctrl+Enter or Escape")).clicked() {
                         done = true;
                     }
                 });

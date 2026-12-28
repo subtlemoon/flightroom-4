@@ -18,6 +18,10 @@ ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "
 
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 
+# On a Mac the models run on Apple's graphics chip through Core ML.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
 libloading = "0.8"

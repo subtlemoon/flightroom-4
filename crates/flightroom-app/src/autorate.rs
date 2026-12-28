@@ -164,7 +164,7 @@ impl AutoRate {
                         detector = false;
                     }
                 }
-                let _ = tx.send(Msg::Note((!detector).then(|| "Subjects can't be found on this PC, so focus is judged on the whole frame".into())));
+                let _ = tx.send(Msg::Note((!detector).then(|| crate::native::t("Subjects can't be found on this PC, so focus is judged on the whole frame").into())));
                 let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
                 let pool = rayon::ThreadPoolBuilder::new().num_threads(cores.saturating_sub(2).clamp(1, 4)).thread_name(|i| format!("auto-rate-{i}")).build().expect("auto-rate pool");
                 let det = detector.then_some(&*ai);
