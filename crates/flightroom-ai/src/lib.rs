@@ -25,6 +25,13 @@ use std::sync::{Arc, Mutex};
 
 const BASE: &str = "https://github.com/subtlemoon/Flightroom/releases/download/ai-models-1/";
 
+/// The subject model. A Mac gets a slimmer copy that gives the same masks with 2 GB of
+/// memory instead of 7 (tools/slim-subject.py makes it, .github/workflows/models.yml
+/// publishes it), since Macs share their memory with the graphics chip.
+const SUBJECT: &str = if cfg!(target_os = "macos") { SLIM.0 } else { "birefnet.onnx" };
+const SLIM: (&str, &str, u64) = ("birefnet-slim.onnx", "1fab9853279ad853c2ac522394ed3925ec616322bb8f2cade3cede2cc25d3974", 153_326_309);
+const SLIM_BASE: &str = "https://github.com/subtlemoon/flightroom-4/releases/download/ai-models/";
+
 #[derive(Deserialize, Serialize, Clone)]
 struct FileInfo {
     name: String,
@@ -150,7 +157,8 @@ impl Ai {
         // The Mac app carries its runtime inside it.
         let names = if cfg!(target_os = "macos") { &none } else { m.runtime.get(std::env::consts::OS).ok_or("AI isn't available on this system")? };
         let models = if feature == "runtime" { &none } else { m.features.get(feature).ok_or_else(|| format!("unknown AI feature {feature}"))? };
-        names.iter().chain(models).map(|n| m.files.iter().find(|f| &f.name == n).cloned().ok_or_else(|| format!("{n} missing from the manifest"))).collect()
+        let slim = |n: &String| (cfg!(target_os = "macos") && n == "birefnet.onnx").then(|| FileInfo { name: SLIM.0.into(), sha256: SLIM.1.into(), size: SLIM.2 });
+        names.iter().chain(models).map(|n| slim(n).map(Ok).unwrap_or_else(|| m.files.iter().find(|f| &f.name == n).cloned().ok_or_else(|| format!("{n} missing from the manifest")))).collect()
     }
 
     fn have(&self, f: &FileInfo) -> bool {
@@ -160,7 +168,8 @@ impl Ai {
     fn download(&self, f: &FileInfo, mut progress: impl FnMut(u64)) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let part = self.dir.join(format!("{}.part", f.name));
-        let mut r = Self::fetch(&format!("{}{}", Self::base(), f.name))?;
+        let base = if f.name == SLIM.0 { SLIM_BASE.to_string() } else { Self::base() };
+        let mut r = Self::fetch(&format!("{base}{}", f.name))?;
         let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
@@ -252,15 +261,15 @@ impl Ai {
             "gpu" => true,
             // A Mac's graphics chip shares the screen without trouble. The model that
             // describes photos answers in many tiny steps, which its processor does well,
-            // and the subject model takes 12 GB or more on the chip (7 on the processor).
-            _ if cfg!(target_os = "macos") => !model.starts_with("smolvlm") && model != "birefnet.onnx",
+            // and the subject model takes 3.5 GB on the chip but 1.5 on the processor.
+            _ if cfg!(target_os = "macos") => !model.starts_with("smolvlm") && (model != SUBJECT || gpu::mac_memory_gb() >= 16),
             _ => model == DN_MODEL || gpu::dedicated(),
         }
     }
 
     /// Where AI masks run now, for the app to show.
     fn mask_device(&self) -> &'static str {
-        if self.gpu_for("birefnet.onnx") { "graphics card" } else { "processor" }
+        if self.gpu_for(SUBJECT) { "graphics card" } else { "processor" }
     }
 
     fn session(&self, model: &str) -> Result<Arc<Mutex<ort::session::Session>>, String> {
@@ -318,10 +327,10 @@ impl Ai {
     /// A new macOS can bring a graphics driver that gives wrong answers without an
     /// error, or runs a model slower than the processor. So a model's first answer
     /// is compared with the processor's, once per macOS version (noted beside the
-    /// models); an Err moves it to the processor. The subject model is left out: it only
-    /// runs here when asked for in Settings, and comparing takes a lot of memory.
+    /// models); an Err moves it to the processor. The subject model is left out:
+    /// comparing takes a lot of memory and time.
     fn checked(&self, model: &str, s: &Mutex<ort::session::Session>, shape: &[i64], data: &[f32], r: (Vec<i64>, Vec<f32>)) -> Result<(Vec<i64>, Vec<f32>), String> {
-        if !cfg!(target_os = "macos") || model == "birefnet.onnx" {
+        if !cfg!(target_os = "macos") || model == SUBJECT {
             return Ok(r);
         }
         let note = self.dir.join(format!("{model}.checked"));
@@ -386,8 +395,10 @@ fn open(path: &Path, gpu: bool) -> Result<ort::session::Session, ort::Error> {
             // takes in one go (10), so those steps run on the processor. Their names
             // are "/decoder/Split", "/decoder/Split_1" to "_58".
             let mut options = Vec::new();
-            if path.file_name().is_some_and(|n| n == "birefnet.onnx") {
+            if path.file_name().is_some_and(|n| n == SUBJECT || n == SLIM.0) {
                 let steps: String = (1..=58).map(|n| format!("\n/decoder/Split_{n}")).collect();
+                // Memory it's done with goes back at once.
+                options.push(("WebGpuExecutionProvider.storageBufferCacheMode".to_string(), "lazyRelease".to_string()));
                 options.push(("WebGpuExecutionProvider.forceCpuNodeNames".to_string(), format!("/decoder/Split{steps}")));
             }
             b = b.with_devices(chip, Some(&options))?;
@@ -723,7 +734,7 @@ fn salient(ai: &Ai, rgb: &Img) -> Result<Img, String> {
             x[ch * 1024 * 1024 + k] = (px[ch] - MEAN[ch]) / STD[ch];
         }
     }
-    let (_, y) = ai.infer("birefnet.onnx", vec![1, 3, 1024, 1024], x)?;
+    let (_, y) = ai.infer(SUBJECT, vec![1, 3, 1024, 1024], x)?;
     Ok(Img { w: 1024, h: 1024, c: 1, v: y.iter().map(|v| v.clamp(0.0, 1.0)).collect() })
 }
 
@@ -761,7 +772,7 @@ fn subject(ai: &Ai, rgb: &Img) -> Result<Img, String> {
         Ok(())
     };
     look(sx, sy, side, false)?;
-    if ai.gpu_for("birefnet.onnx") {
+    if ai.gpu_for(SUBJECT) {
         let q = side * 3 / 5;
         for (qx, qy) in [(sx, sy), (sx + side - q, sy), (sx, sy + side - q), (sx + side - q, sy + side - q)] {
             look(qx, qy, q, true)?;
@@ -1429,6 +1440,15 @@ fn mask_picture_bytes(w: usize, h: usize, have: usize) -> Result<usize, String> 
 
 /// What graphics the computer has.
 pub mod gpu {
+    /// This Mac's memory, in GB (0 when it can't be read).
+    pub fn mac_memory_gb() -> u64 {
+        static GB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        *GB.get_or_init(|| {
+            let v = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output();
+            v.ok().and_then(|v| String::from_utf8_lossy(&v.stdout).trim().parse::<u64>().ok()).unwrap_or(0) >> 30
+        })
+    }
+
     /// A graphics adapter: its name and how much memory of its own it has (MB).
     #[derive(serde::Serialize, Clone)]
     pub struct Adapter {
@@ -1637,7 +1657,7 @@ mod tests {
         let only = std::env::var("FR4_MODEL").unwrap_or_else(|_| "all".into());
         let ai = Ai::new(dir.clone());
         ai.engine().unwrap();
-        for (model, shape) in [(DN_MODEL, vec![1i64, 3, 256, 256]), ("birefnet.onnx", vec![1, 3, 1024, 1024]), ("ade20k.onnx", vec![1, ADE as i64, ADE as i64, 3]), ("selfie_multiclass.onnx", vec![1, 256, 256, 3])] {
+        for (model, shape) in [(DN_MODEL, vec![1i64, 3, 256, 256]), (SLIM.0, vec![1, 3, 1024, 1024]), ("birefnet.onnx", vec![1, 3, 1024, 1024]), ("ade20k.onnx", vec![1, ADE as i64, ADE as i64, 3]), ("selfie_multiclass.onnx", vec![1, 256, 256, 3])] {
             if only != "all" && !model.starts_with(&only) {
                 continue;
             }
@@ -1718,7 +1738,7 @@ mod tests {
             return;
         }
         let t = std::time::Instant::now();
-        let _ = ai.session("birefnet.onnx");
+        let _ = ai.session(SUBJECT);
         eprintln!("load {:?}", t.elapsed());
         let t = std::time::Instant::now();
         let sal = salient(&ai, &rgb).unwrap();

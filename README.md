@@ -161,6 +161,10 @@ curl -fsSL https://github.com/subtlemoon/flightroom-4/releases/download/mac/inst
   Runtime's WebGPU plugin, which is inside the app. Each model is compared with
   the processor once per macOS version and runs there if the chip's answer is
   wrong or slower (`Ai::checked` in `crates/flightroom-ai`).
+- Select Subject uses a slimmed copy of its model on a Mac: the same masks with
+  2 GB of memory instead of 7 (`tools/slim-subject.py`, published by
+  `.github/workflows/models.yml`). It runs on the graphics chip on Macs with
+  16 GB or more, and on the processor below that.
 - `.github/workflows/mac.yml` tests and builds it on every push to main.
   Starting it by hand with "publish" ticked puts it on this repo's `mac`
   prerelease, which Macs install and update from. The Windows app reads the
