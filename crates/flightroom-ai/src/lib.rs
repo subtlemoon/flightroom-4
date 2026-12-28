@@ -251,8 +251,9 @@ impl Ai {
             "cpu" => false,
             "gpu" => true,
             // A Mac's graphics chip shares the screen without trouble. The model that
-            // describes photos answers in many tiny steps, which its processor does well.
-            _ if cfg!(target_os = "macos") => !model.starts_with("smolvlm"),
+            // describes photos answers in many tiny steps, which its processor does well,
+            // and the subject model takes 12 GB or more on the chip (7 on the processor).
+            _ if cfg!(target_os = "macos") => !model.starts_with("smolvlm") && model != "birefnet.onnx",
             _ => model == DN_MODEL || gpu::dedicated(),
         }
     }
@@ -317,8 +318,8 @@ impl Ai {
     /// A new macOS can bring a graphics driver that gives wrong answers without an
     /// error, or runs a model slower than the processor. So a model's first answer
     /// is compared with the processor's, once per macOS version (noted beside the
-    /// models); an Err moves it to the processor. The subject model is left out: the
-    /// processor needs a lot of time and memory for it.
+    /// models); an Err moves it to the processor. The subject model is left out: it only
+    /// runs here when asked for in Settings, and comparing takes a lot of memory.
     fn checked(&self, model: &str, s: &Mutex<ort::session::Session>, shape: &[i64], data: &[f32], r: (Vec<i64>, Vec<f32>)) -> Result<(Vec<i64>, Vec<f32>), String> {
         if !cfg!(target_os = "macos") || model == "birefnet.onnx" {
             return Ok(r);

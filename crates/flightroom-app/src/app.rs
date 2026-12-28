@@ -862,7 +862,7 @@ impl App {
         }
         let dev = st.device.clone().unwrap_or_else(|| "processor".into());
         if MAC {
-            small_p(ui, &format!("Now on the {}. Automatic uses your Mac's graphics chip.", dev.replace("card", "chip")));
+            small_p(ui, "Automatic uses your Mac's graphics chip, except for Subject and Grade by mood, which run on the processor. Subject needs a lot of memory on the graphics chip: choose that only with 24 GB or more.");
         } else {
             small_p(ui, &format!("Now on the {dev}. Automatic uses a separate graphics card when the computer has one, and the processor otherwise: graphics built into the processor are faster at it, but can flicker or crash while a mask is worked out."));
         }
