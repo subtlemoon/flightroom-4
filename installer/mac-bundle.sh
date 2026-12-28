@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes "Flightroom 4.0.app" from a release build, and what people download:
-#   mac-bundle.sh <flightroom4 program> <libonnxruntime.dylib> <version> <out folder>
-# The app carries the AI runtime inside it. It's signed "ad hoc" (no Apple
+#   mac-bundle.sh <flightroom4 program> <folder with the AI runtime> <version> <out folder>
+# The app carries the AI runtime (ONNX Runtime and its WebGPU plugin) inside it. It's signed "ad hoc" (no Apple
 # developer account), which Apple silicon needs to run it at all.
 set -euo pipefail
 bin=$1 ort=$2 version=$3 out=$4
@@ -10,7 +10,7 @@ app="$out/Flightroom 4.0.app"
 rm -rf "$out" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp "$bin" "$app/Contents/MacOS/flightroom4"
 strip -x "$app/Contents/MacOS/flightroom4"
-cp "$ort" "$app/Contents/Frameworks/libonnxruntime.dylib"
+cp "$ort"/libonnxruntime.dylib "$ort"/libonnxruntime_providers_webgpu.dylib "$app/Contents/Frameworks/"
 cp "$here/../assets/icon.icns" "$app/Contents/Resources/icon.icns"
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
@@ -37,7 +37,7 @@ cat > "$app/Contents/Info.plist" <<P
 </dict></plist>
 P
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/Frameworks/libonnxruntime.dylib"
+codesign --force --sign - "$app"/Contents/Frameworks/*.dylib
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 

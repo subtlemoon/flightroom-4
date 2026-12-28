@@ -18,9 +18,10 @@ ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "
 
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 
-# On a Mac the models run on Apple's graphics chip through Core ML.
-[target.'cfg(target_os = "macos")'.dependencies]
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["coreml"] }
+# On a Mac the models run on the graphics chip through ONNX Runtime's WebGPU plugin
+# (on Linux too, for tests).
+[target.'cfg(unix)'.dependencies]
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["api-22"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }

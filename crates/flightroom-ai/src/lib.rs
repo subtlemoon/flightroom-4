@@ -2,7 +2,7 @@
 // models and downloads, without Tauri). On-device AI for Develop: masks (subject, sky, people and their parts, the
 // parts of a landscape) and noise reduction. Models run with ONNX Runtime, on
 // the graphics card through DirectML on Windows, on Apple's graphics chip
-// through Core ML on a Mac, and on the CPU otherwise.
+// (Metal, through WebGPU) on a Mac, and on the CPU otherwise.
 // The runtime and each model download the first time a feature is used, from
 // the app's ai-models release on GitHub, into the app's data folder. Photos
 // never leave the computer.
@@ -53,6 +53,8 @@ pub struct Ai {
     /// When AI masks last ran, and whether a watcher is waiting to free the models after.
     last_use: Mutex<Option<std::time::Instant>>,
     watching: std::sync::atomic::AtomicBool,
+    /// The macOS version, once asked for.
+    os: std::sync::OnceLock<String>,
 }
 
 /// Whether models can run on the graphics card here.
@@ -74,6 +76,7 @@ impl Ai {
             installing: Mutex::new(()),
             last_use: Mutex::new(None),
             watching: std::sync::atomic::AtomicBool::new(false),
+            os: Default::default(),
         }
     }
 
@@ -206,6 +209,16 @@ impl Ai {
             }
         }
         ort::init_from(&lib).map_err(|e| format!("Couldn't start the AI runtime: {e}"))?.with_name("flightroom").commit();
+        #[cfg(unix)]
+        {
+            // Beside the runtime. Without it models run on the processor.
+            let plugin = lib.with_file_name(format!("libonnxruntime_providers_webgpu.{}", std::env::consts::DLL_EXTENSION));
+            if plugin.exists() {
+                if let Err(e) = ort::environment::Environment::current().and_then(|env| env.register_ep_library("webgpu", &plugin)) {
+                    eprintln!("[ai] no graphics chip for AI: {e}");
+                }
+            }
+        }
         let d = if GPU { "graphics card" } else { "processor" }.to_string();
         *device = Some(d.clone());
         Ok(d)
@@ -237,8 +250,10 @@ impl Ai {
         match self.preference().as_str() {
             "cpu" => false,
             "gpu" => true,
-            // A Mac's graphics chip shares the screen without trouble.
-            _ => model == DN_MODEL || cfg!(target_os = "macos") || gpu::dedicated(),
+            // A Mac's graphics chip shares the screen without trouble. The model that
+            // describes photos answers in many tiny steps, which its processor does well.
+            _ if cfg!(target_os = "macos") => !model.starts_with("smolvlm"),
+            _ => model == DN_MODEL || gpu::dedicated(),
         }
     }
 
@@ -288,7 +303,7 @@ impl Ai {
         if !self.gpu_for(model) {
             return run(&s, shape, data);
         }
-        match run(&s, shape.clone(), data.clone()).and_then(|r| self.checked(model, &shape, &data, r)) {
+        match run(&s, shape.clone(), data.clone()).and_then(|r| self.checked(model, &s, &shape, &data, r)) {
             Ok(r) => Ok(r),
             Err(e) => {
                 eprintln!("[ai] {model} failed on the graphics card: {e}; using the processor");
@@ -299,29 +314,39 @@ impl Ai {
         }
     }
 
-    /// A Mac's Core ML has given wrong answers on some macOS versions, without an
-    /// error. So a model's first answer there is compared with the processor's, once
-    /// per macOS version (noted beside the models); an Err moves it to the processor.
-    fn checked(&self, model: &str, shape: &[i64], data: &[f32], r: (Vec<i64>, Vec<f32>)) -> Result<(Vec<i64>, Vec<f32>), String> {
-        if !cfg!(target_os = "macos") {
+    /// A new macOS can bring a graphics driver that gives wrong answers without an
+    /// error, or runs a model slower than the processor. So a model's first answer
+    /// is compared with the processor's, once per macOS version (noted beside the
+    /// models); an Err moves it to the processor. The subject model is left out: the
+    /// processor needs a lot of time and memory for it.
+    fn checked(&self, model: &str, s: &Mutex<ort::session::Session>, shape: &[i64], data: &[f32], r: (Vec<i64>, Vec<f32>)) -> Result<(Vec<i64>, Vec<f32>), String> {
+        if !cfg!(target_os = "macos") || model == "birefnet.onnx" {
             return Ok(r);
         }
-        let note = self.dir.join("coreml").join(format!("{model}.checked"));
-        let os = std::process::Command::new("sw_vers").arg("-productVersion").output().map_err(|e| e.to_string())?;
-        let os = String::from_utf8_lossy(&os.stdout).trim().to_string();
+        let note = self.dir.join(format!("{model}.checked"));
+        let os = self.os.get_or_init(|| {
+            let v = std::process::Command::new("sw_vers").arg("-productVersion").output();
+            v.map(|v| String::from_utf8_lossy(&v.stdout).trim().to_string()).unwrap_or_default()
+        });
         let kept = std::fs::read_to_string(&note).unwrap_or_default();
-        if kept == format!("{os} ok") {
-            return Ok(r);
-        }
-        let bad = || format!("Core ML's answer is wrong on macOS {os}");
-        if kept == format!("{os} wrong") {
-            return Err(bad());
-        }
-        let cpu = Mutex::new(open(&self.dir.join(model), false).map_err(|e| e.to_string())?);
-        let ok = alike(&run(&cpu, shape.to_vec(), data.to_vec())?.1, &r.1);
-        let _ = std::fs::create_dir_all(self.dir.join("coreml"));
-        let _ = std::fs::write(&note, format!("{os} {}", if ok { "ok" } else { "wrong" }));
-        if ok { Ok(r) } else { Err(bad()) }
+        let verdict = match kept.strip_prefix(&format!("{os} ")) {
+            Some(v) => v.to_string(),
+            None => {
+                let cpu = Mutex::new(open(&self.dir.join(model), false).map_err(|e| e.to_string())?);
+                // The second run of each: the first also gets the model ready.
+                let time = |s: &Mutex<ort::session::Session>| {
+                    run(s, shape.to_vec(), data.to_vec())?;
+                    let t = std::time::Instant::now();
+                    Ok::<_, String>((run(s, shape.to_vec(), data.to_vec())?.1, t.elapsed().as_secs_f64()))
+                };
+                let ((want, slow), (_, fast)) = (time(&cpu)?, time(s)?);
+                let v = if !alike(&want, &r.1) { "wrong" } else if fast > slow * 1.2 { "slow" } else { "ok" };
+                eprintln!("[ai] {model} on macOS {os}: {v} (graphics {fast:.2} s, processor {slow:.2} s)");
+                let _ = std::fs::write(&note, format!("{os} {v}"));
+                v.to_string()
+            }
+        };
+        if verdict == "ok" { Ok(r) } else { Err(format!("the graphics chip is {verdict} on macOS {os}")) }
     }
 
     /// Frees the models (they take a lot of memory); they load again when needed.
@@ -344,31 +369,21 @@ fn alike(want: &[f32], got: &[f32]) -> bool {
     off <= 0.05 * spread + 0.002
 }
 
-/// Core ML: Apple's graphics chip (and Neural Engine). It turns a model into its
-/// own form the first time, which takes a while, and keeps that beside the models.
-#[cfg(target_os = "macos")]
-fn core_ml(path: &Path) -> ort::ep::ExecutionProviderDispatch {
-    use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
-    let how = std::env::var("FR4_COREML").unwrap_or_default();
-    let units = if how.contains("all") { ComputeUnits::All } else { ComputeUnits::CPUAndGPU };
-    let format = if how.contains("nn") { ModelFormat::NeuralNetwork } else { ModelFormat::MLProgram };
-    let mut ep = CoreML::default().with_compute_units(units).with_model_format(format).with_static_input_shapes(true);
-    if let Some(d) = path.parent().filter(|_| !how.contains("nocache")) {
-        ep = ep.with_model_cache_dir(d.join("coreml").to_string_lossy());
-    }
-    ep.build().error_on_failure()
-}
-
 fn open(path: &Path, gpu: bool) -> Result<ort::session::Session, ort::Error> {
     let vision = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("smolvlm"));
     let mut b = ort::session::Session::builder()?;
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     if gpu {
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         {
-            b = b.with_execution_providers([core_ml(path)])?;
+            let env = ort::environment::Environment::current()?;
+            let chip: Vec<_> = env.devices().filter(|d| d.ep().is_ok_and(|e| e.starts_with("WebGpu"))).take(1).collect();
+            if chip.is_empty() {
+                return Err(ort::Error::new("no graphics chip for AI here"));
+            }
+            b = b.with_devices(chip, None)?;
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         {
             // DirectML wants these. The fast graphics card, on laptops with two.
             b = b.with_memory_pattern(false)?.with_parallel_execution(false)?;

@@ -22,6 +22,9 @@ env:
   # ONNX Runtime goes inside the app: the version the Windows app downloads.
   ORT: "1.24.4"
   ORT_SHA256: 93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989
+  # Its plugin for the graphics chip (onnxruntime-ep-webgpu 0.6.0, MIT).
+  WEBGPU: https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl
+  WEBGPU_SHA256: a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5
 
 jobs:
   mac:
@@ -42,6 +45,9 @@ jobs:
           curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v$ORT/onnxruntime-osx-arm64-$ORT.tgz" -o ort.tgz
           echo "$ORT_SHA256  ort.tgz" | shasum -a 256 -c
           mkdir ort && tar xzf ort.tgz -C ort --strip-components 2
+          curl -fsSL "$WEBGPU" -o webgpu.zip
+          echo "$WEBGPU_SHA256  webgpu.zip" | shasum -a 256 -c
+          unzip -qj webgpu.zip '*.dylib' -d ort
       - name: Tests
         run: cargo test --release -p flightroom-core -p flightroom-ai -p flightroom-app
       - name: Build
@@ -50,7 +56,7 @@ jobs:
         id: app
         run: |
           v=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys;print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='flightroom-app'))")
-          installer/mac-bundle.sh target/release/flightroom4 ort/libonnxruntime.dylib "$v" out
+          installer/mac-bundle.sh target/release/flightroom4 ort "$v" out
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: It opens
         run: installer/mac-check.sh out

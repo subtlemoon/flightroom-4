@@ -157,9 +157,10 @@ curl -fsSL https://github.com/subtlemoon/flightroom-4/releases/download/mac/inst
 
 - What differs from Windows is in `crates/flightroom-app/src/native.rs`: the
   names of keys and places, trackpad gestures, notifications.
-- The engine draws with Metal. AI runs through Core ML, and a model whose first
-  Core ML answer doesn't match the processor's is run on the processor instead
-  (`Ai::checked` in `crates/flightroom-ai`).
+- The engine draws with Metal. AI runs on the graphics chip through ONNX
+  Runtime's WebGPU plugin, which is inside the app. Each model is compared with
+  the processor once per macOS version and runs there if the chip's answer is
+  wrong or slower (`Ai::checked` in `crates/flightroom-ai`).
 - `.github/workflows/mac.yml` tests and builds it on every push to main.
   Starting it by hand with "publish" ticked puts it on this repo's `mac`
   prerelease, which Macs install and update from. The Windows app reads the
