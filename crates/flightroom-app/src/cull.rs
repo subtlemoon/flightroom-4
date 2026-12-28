@@ -486,7 +486,7 @@ impl Cull {
                     self.selected = self.shown.iter().map(|&i| self.photos[i].id.clone()).collect();
                     sh.say(format!("{} photos selected: ratings and Export apply to all of them (Esc to clear)", self.selected.len()));
                 }
-                Key::Delete if !self.ar.running() => self.ask_delete(),
+                k if crate::native::is_delete(k) && !self.ar.running() => self.ask_delete(),
                 Key::Enter if !modifiers.command => {
                     let had = self.current().and_then(|p| self.ar.sug.get(&p.id).map(|s| (s.stars, self.ar.may_rate(&p.id, self.rating(p)))));
                     if let Some((_, true)) = had {
@@ -530,7 +530,7 @@ impl Cull {
             ui.label(egui::RichText::new(if n == 1 { format!("Delete {}?", picked[0].label()) } else { format!("Delete {n} photos?") }).font(theme::semibold(16.0)).color(TEXT));
             ui.add_space(8.0);
             let existing = files.iter().filter(|f| f.is_file()).count();
-            ui.label(widgets::dim(format!("{existing} file{} go to the Recycle Bin, where you can restore them.", if existing == 1 { "" } else { "s" })));
+            ui.label(widgets::dim(crate::native::t(&format!("{existing} file{} go to the Recycle Bin, where you can restore them.", if existing == 1 { "" } else { "s" }))));
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -552,7 +552,7 @@ impl Cull {
         if go {
             match sh.photos.trash(&files) {
                 Ok(n) => {
-                    sh.say(format!("{n} file{} moved to the Recycle Bin", if n == 1 { "" } else { "s" }));
+                    sh.say(crate::native::t(&format!("{n} file{} moved to the Recycle Bin", if n == 1 { "" } else { "s" })).into());
                     for id in &ids {
                         sh.images.forget(id);
                     }
@@ -607,7 +607,7 @@ impl Cull {
                 if ui
                     .add_enabled_ui(!self.photos.is_empty(), |ui| widgets::btn(ui, Some("export"), "Export", widgets::Kind::Normal, true))
                     .inner
-                    .on_hover_text("Export JPEGs of this photo, the rated ones or the ones shown (Ctrl+Shift+E)")
+                    .on_hover_text(crate::native::t("Export JPEGs of this photo, the rated ones or the ones shown (Ctrl+Shift+E)"))
                     .clicked()
                 {
                     self.open_export();
@@ -758,7 +758,7 @@ impl Cull {
         if many == 0 {
             menu_sep(ui);
             let file = p.raw.clone().or(p.jpeg.clone()).unwrap_or_else(|| library::photo_file(&p.id).to_string());
-            if Item::new("Show in Explorer").icon("folder").show(ui) {
+            if Item::new(crate::native::SHOW_IN).icon("folder").show(ui) {
                 reveal(&file);
             }
             if Item::new("Copy file path").icon("copy").show(ui) {
@@ -968,7 +968,7 @@ impl Cull {
                     ui.add_space(2.0);
                 }
                 ui.add_space(6.0);
-                ui.label(widgets::faint("Nothing is changed until you accept. Photos you've rated yourself are never changed. Everything runs on this PC; the first time, the AI runtime downloads (it's shared with Develop's AI)."));
+                ui.label(widgets::faint(crate::native::t("Nothing is changed until you accept. Photos you've rated yourself are never changed. Everything runs on this PC; the first time, the AI runtime downloads (it's shared with Develop's AI).")));
             } else {
                 ui.label(widgets::dim(format!(
                     "{measured} of {total} photos analyzed{}. Found {soft} soft or blurry and {dups} extra shots in {bursts} bursts.",
@@ -1142,10 +1142,13 @@ impl Cull {
         let fit_scale = (area.width() / aspect).min(area.height());
         let fit_rect = egui::Rect::from_center_size(area.center(), egui::vec2(fit_scale * aspect, fit_scale));
         // Click: zoom in at the pointer, or back out. Drag: move around.
-        if resp.clicked() {
+        // On a Mac's trackpad a pinch zooms in or back out, and two fingers move the zoomed photo.
+        let (pan, pinch) = if resp.hovered() { crate::native::trackpad(ui) } else { (egui::Vec2::ZERO, 1.0) };
+        let turn = resp.clicked() || if self.zoom.is_some() { pinch < 0.98 } else { pinch > 1.02 };
+        if turn {
             if self.zoom.is_some() {
                 self.zoom = None;
-            } else if let Some(pos) = resp.interact_pointer_pos() {
+            } else if let Some(pos) = resp.interact_pointer_pos().or(resp.hover_pos()) {
                 let fx = ((pos.x - fit_rect.left()) / fit_rect.width()).clamp(0.0, 1.0);
                 let fy = ((pos.y - fit_rect.top()) / fit_rect.height()).clamp(0.0, 1.0);
                 // Keeps the clicked point under the pointer.
@@ -1171,8 +1174,8 @@ impl Cull {
                 let [fw, fh] = full_size.unwrap_or(size);
                 let scale = sh.cfg.zoom as f32 / 100.0 / ppp;
                 let (zw, zh) = (fw as f32 * scale, fh as f32 * scale);
-                if resp.dragged() {
-                    let d = resp.drag_delta();
+                if resp.dragged() || pan != egui::Vec2::ZERO {
+                    let d = resp.drag_delta() + pan;
                     z.cx -= d.x / zw;
                     z.cy -= d.y / zh;
                 }
@@ -1454,7 +1457,7 @@ impl Cull {
                     if widgets::primary(ui, "Open folder…").clicked() {
                         open = crate::app::pick_folder();
                     }
-                    if !cfg!(windows) {
+                    if cfg!(target_os = "linux") {
                         let r = ui.add(egui::TextEdit::singleline(&mut self.typed).hint_text("or type a folder path").desired_width(320.0));
                         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.typed.is_empty() {
                             open = Some(self.typed.clone());
@@ -1632,13 +1635,17 @@ fn shot_info(m: &PhotoInfo) -> String {
     v.join("  ·  ")
 }
 
-/// Shows a file in Explorer, selected.
+/// Shows a file in Explorer (the Finder on a Mac), selected.
 pub fn reveal(path: &str) {
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let dir = Path::new(path).parent().unwrap_or(Path::new(path));
         let _ = std::process::Command::new("xdg-open").arg(dir).spawn();

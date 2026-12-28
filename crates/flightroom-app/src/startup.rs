@@ -45,7 +45,10 @@ pub const MODES: &[Mode] = &[
     Mode { key: "software", label: "Software (no graphics card)", backends: wgpu::Backends::DX12, prefer: Prefer::Software },
 ];
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub const MODES: &[Mode] = &[Mode { key: "metal", label: "Metal", backends: wgpu::Backends::METAL, prefer: Prefer::Fast }];
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub const MODES: &[Mode] = &[
     Mode { key: "vulkan", label: "Vulkan, fast card", backends: wgpu::Backends::VULKAN, prefer: Prefer::Fast },
     Mode { key: "vulkan-builtin", label: "Vulkan, built-in graphics", backends: wgpu::Backends::VULKAN, prefer: Prefer::Saving },
@@ -252,6 +255,7 @@ pub fn wgpu_options(m: Mode) -> egui_wgpu::WgpuConfiguration {
             k if k.starts_with("dx12") => "dx12",
             k if k.starts_with("vulkan") => "vulkan",
             "gl" => "gl",
+            "metal" => "metal",
             _ => if cfg!(windows) { "dx12" } else { "vulkan" },
         });
         std::env::set_var("WGPU_POWER_PREF", if m.prefer == Prefer::Saving { "low" } else { "high" });
@@ -309,7 +313,7 @@ fn pick(m: Mode, adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>
     }
 }
 
-/// A plain Windows message box (works with no window and no graphics).
+/// A plain message box from the system (works with no window and no graphics).
 pub fn message(text: &str) {
     note(&text.replace('\n', " | "));
     #[cfg(windows)]
@@ -320,6 +324,12 @@ pub fn message(text: &str) {
         let (t, c) = (w(text), w("Flightroom 4.0"));
         MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONERROR);
     }
+    // Its own small program, so it still shows while this one is going down.
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("osascript")
+        .args(["-e", "on run a", "-e", "display dialog (item 1 of a) with title \"Flightroom 4.0\" buttons {\"OK\"} default button 1 with icon stop", "-e", "end run", text])
+        .stdout(Stdio::null())
+        .spawn();
     #[cfg(not(windows))]
     eprintln!("{text}");
 }

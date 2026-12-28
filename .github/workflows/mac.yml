@@ -1,0 +1,105 @@
+# Builds the Mac app (Apple silicon) of 4.0 on every push to main, or by hand.
+# A hand-started run with "publish" ticked also puts it on the "mac" prerelease
+# of this repo, which is where Mac users install and update from
+# (installer/mac-install.sh, updater.rs). Windows never reads that prerelease.
+name: Build 4.0 for Mac
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish it to Mac users
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+  # ONNX Runtime goes inside the app: the version the Windows app downloads.
+  ORT: "1.24.4"
+  ORT_SHA256: 93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989
+  # Its plugin for the graphics chip (onnxruntime-ep-webgpu 0.6.0, MIT).
+  WEBGPU: https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl
+  WEBGPU_SHA256: a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.app.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mac
+      - name: AI runtime
+        run: |
+          curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v$ORT/onnxruntime-osx-arm64-$ORT.tgz" -o ort.tgz
+          echo "$ORT_SHA256  ort.tgz" | shasum -a 256 -c
+          mkdir ort && tar xzf ort.tgz -C ort --strip-components 2
+          curl -fsSL "$WEBGPU" -o webgpu.zip
+          echo "$WEBGPU_SHA256  webgpu.zip" | shasum -a 256 -c
+          unzip -qj webgpu.zip '*.dylib' -d ort
+      - name: Tests
+        run: cargo test --release -p flightroom-core -p flightroom-ai -p flightroom-app
+      - name: Build
+        run: cargo build --release -p flightroom-app
+      - name: App
+        id: app
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys;print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='flightroom-app'))")
+          installer/mac-bundle.sh target/release/flightroom4 ort "$v" out
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: It opens
+        run: installer/mac-check.sh out
+      - uses: actions/upload-artifact@v6
+        with:
+          name: flightroom-4-mac
+          path: |
+            out/*.zip
+            out/*.dmg
+            out/latest.json
+            out/install.sh
+
+  publish:
+    if: inputs.publish
+    needs: mac
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.mac.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: flightroom-4-mac
+          path: out
+      - name: Publish to the "mac" prerelease
+        run: |
+          cat > notes.md <<'N'
+          Flightroom 4.0 for Macs with an Apple chip (M1 or later), macOS 14 or later.
+
+          To install, open Terminal, paste this line and press Return:
+
+          ```
+          curl -fsSL https://github.com/subtlemoon/flightroom-4/releases/download/mac/install.sh | sh
+          ```
+
+          After that it updates itself.
+          N
+          gh release view mac >/dev/null 2>&1 || gh release create mac --prerelease --latest=false --title "Flightroom 4.0 for Mac" --notes-file notes.md
+          # latest.json goes last: it's what apps read, and by then the app it names is there.
+          gh release upload mac out/*.zip out/*.dmg out/install.sh --clobber
+          gh release upload mac out/latest.json --clobber
+          gh release edit mac --notes-file notes.md --title "Flightroom 4.0 for Mac ($VERSION)"
+          gh release view mac --json assets --jq '.assets[].name' | grep -E '\.(zip|dmg)$' | grep -vF -- "-Mac-$VERSION." | while read -r old; do gh release delete-asset mac "$old" --yes; done

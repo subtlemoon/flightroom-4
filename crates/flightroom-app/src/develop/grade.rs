@@ -429,7 +429,7 @@ impl Develop {
             }
             let extra: String = extra.iter().map(|n| format!(", {n}")).collect();
             let skipped = if l.unknown.is_empty() { String::new() } else { format!(" Skipped: {}.", l.unknown.join(", ")) };
-            ui.label(widgets::faint(format!("{} \u{201c}{}\u{201d}{extra}. Ctrl+Z undoes it.{skipped}", if l.picked { "AI picked" } else { "Graded" }, l.name)));
+            ui.label(widgets::faint(format!("{} \u{201c}{}\u{201d}{extra}. {} undoes it.{skipped}", if l.picked { "AI picked" } else { "Graded" }, l.name, crate::native::t("Ctrl+Z"))));
         }
         if go {
             self.gr.go = Some(self.gr.text.clone());

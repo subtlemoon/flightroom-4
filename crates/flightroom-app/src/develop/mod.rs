@@ -954,7 +954,7 @@ impl Develop {
                     self.mk.sampling = false;
                     self.shown_px = None;
                 }
-                Key::Delete if self.mk.sel.is_some() && !self.rt.on => {
+                k if crate::native::is_delete(k) && self.mk.sel.is_some() && !self.rt.on => {
                     if let Some((mid, _)) = self.mk.sel.take() {
                         self.edit_masks(move |ms| ms.retain(|x| x["id"].as_str() != Some(&mid)), true);
                     }
@@ -1114,7 +1114,7 @@ impl Develop {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let has = self.open.is_some();
-                if ui.add_enabled_ui(has, |ui| widgets::btn(ui, Some("export"), "Export", widgets::Kind::Primary, true)).inner.on_hover_text("Export JPEG (Ctrl+Shift+E)").clicked() {
+                if ui.add_enabled_ui(has, |ui| widgets::btn(ui, Some("export"), "Export", widgets::Kind::Primary, true)).inner.on_hover_text(crate::native::t("Export JPEG (Ctrl+Shift+E)")).clicked() {
                     self.open_export();
                 }
                 if !self.rt.on {
@@ -1336,10 +1336,17 @@ impl Develop {
             }
             // The wheel zooms about the pointer, from fitting the screen up to 3200%.
             // In a browser's pixels: a mouse notch is about 100.
+            // On a Mac's trackpad a pinch zooms and two fingers move the zoomed photo.
+            let (pan, pinch) = if resp.hovered() { crate::native::trackpad(ui) } else { (egui::Vec2::ZERO, 1.0) };
+            if let Some((cx, cy)) = &mut self.zoom {
+                *cx -= (pan.x * ppp) as f64 / (full[0] * self.zk);
+                *cy -= (pan.y * ppp) as f64 / (full[1] * self.zk);
+            }
             let wheel: f32 = if resp.hovered() {
                 ui.input(|i| {
                     i.events.iter().map(|e| match e {
                         egui::Event::MouseWheel { unit, delta, modifiers, .. } if !modifiers.command => match unit {
+                            egui::MouseWheelUnit::Point if crate::native::MAC => 0.0,
                             egui::MouseWheelUnit::Point => delta.y,
                             egui::MouseWheelUnit::Line => delta.y * 100.0,
                             egui::MouseWheelUnit::Page => delta.y * 800.0,
@@ -1350,9 +1357,9 @@ impl Develop {
             } else {
                 0.0
             };
-            if wheel != 0.0 && !on_handle {
+            if (wheel != 0.0 || pinch != 1.0) && !on_handle {
                 if let Some(pos) = resp.hover_pos() {
-                    let next = (cur_k * (wheel as f64 * 0.0015).exp()).clamp(fit_k, 32.0);
+                    let next = (cur_k * (wheel as f64 * 0.0015).exp() * pinch as f64).clamp(fit_k, 32.0);
                     if next <= fit_k * 1.001 {
                         self.zoom = None;
                     } else {

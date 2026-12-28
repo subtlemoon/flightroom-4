@@ -90,7 +90,7 @@ pub fn icon_btn(ui: &mut Ui, icon: &str, tip: &str, on: bool, size: f32, icon_si
     if tip.is_empty() {
         resp
     } else {
-        resp.on_hover_text(tip)
+        resp.on_hover_text(crate::native::t(tip))
     }
 }
 
@@ -434,8 +434,9 @@ impl<'a> Item<'a> {
     /// Clicked (the menu then closes, as 3.x's).
     pub fn show(self, ui: &mut Ui) -> bool {
         let font = FontId::proportional(13.0);
+        let hint = self.hint.map(crate::native::t);
         let g = ui.painter().layout_no_wrap(self.label.to_string(), font.clone(), TEXT);
-        let hint_w = self.hint.map_or(0.0, |h| ui.painter().layout_no_wrap(h.to_string(), FontId::proportional(12.0), MUTED).size().x + 16.0);
+        let hint_w = hint.as_ref().map_or(0.0, |h| ui.painter().layout_no_wrap(h.to_string(), FontId::proportional(12.0), MUTED).size().x + 16.0);
         let w = (8.0 + 14.0 + 8.0 + 14.0 + 8.0 + g.size().x + hint_w + 8.0).max(196.0 - 8.0).max(ui.available_width());
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), if self.enabled { Sense::click() } else { Sense::hover() });
         let hl = resp.hovered() && self.enabled;
@@ -467,7 +468,7 @@ impl<'a> Item<'a> {
             x += 14.0 + 8.0;
         }
         p.text(egui::pos2(x, rect.center().y), Align2::LEFT_CENTER, self.label, font, ink);
-        if let Some(h) = self.hint {
+        if let Some(h) = hint {
             p.text(egui::pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, h, FontId::proportional(12.0), MUTED);
         }
         if resp.clicked() {

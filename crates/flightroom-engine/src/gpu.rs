@@ -758,7 +758,8 @@ mod tests {
 
     #[test]
     fn every_3x_program_compiles_and_copies() {
-        let gpu = Gpu::new(true).expect("a graphics card (software is fine)");
+        // (Macs have no software one.)
+        let gpu = Gpu::new(!cfg!(target_os = "macos")).expect("a graphics card (software is fine)");
         eprintln!("adapter: {}", gpu.adapter_name);
         for name in ["down", "blur", "cnrDown", "cnrBlur", "final", "copy", "resample", "display", "glowSrc", "glowDown", "glowLine", "glowMix"] {
             assert!(gpu.has_program(name), "{name}");

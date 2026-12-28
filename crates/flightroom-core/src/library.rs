@@ -616,8 +616,20 @@ fn recycle(files: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves files to the Trash, as the Finder does (Put Back works on them).
+#[cfg(target_os = "macos")]
+fn recycle(files: &[PathBuf]) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let fm = NSFileManager::defaultManager();
+    for f in files {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy()));
+        fm.trashItemAtURL_resultingItemURL_error(&url, None).map_err(|e| format!("Couldn't move {} to the Trash: {}", f.display(), e.localizedDescription()))?;
+    }
+    Ok(())
+}
+
 /// Elsewhere (development): the desktop's trash folder.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn recycle(files: &[PathBuf]) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "no trash folder")?;
     let trash = Path::new(&home).join(".local/share/Trash/files");

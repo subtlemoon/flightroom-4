@@ -51,7 +51,10 @@ fn toast(title: String, body: String) {
     });
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use crate::native::notify as toast;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn toast(title: String, body: String) {
     eprintln!("[notify] {title}: {body}");
 }

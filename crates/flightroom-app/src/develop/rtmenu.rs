@@ -564,14 +564,14 @@ impl Develop {
                 if ui.button("Open a picture or Photoshop file…").clicked() {
                     self.docs.cmd = Some(FileCmd::Open);
                 }
-                if ui.add_enabled(self.open.is_some(), egui::Button::new("Place Embedded…")).on_hover_text("Adds pictures, RAW photos or Photoshop files as layers. You can also drag photos from the filmstrip, or files from Explorer, onto the picture.").clicked() {
+                if ui.add_enabled(self.open.is_some(), egui::Button::new("Place Embedded…")).on_hover_text(crate::native::t("Adds pictures, RAW photos or Photoshop files as layers. You can also drag photos from the filmstrip, or files from Explorer, onto the picture.")).clicked() {
                     self.place_files(ui.ctx());
                 }
                 if ui.add_enabled(!is_doc && self.open.is_some(), egui::Button::new("Make a Retouch document of this photo")).on_hover_text("Retouch saves its work into a copy, as a Photoshop file. The original is never changed.").clicked() {
                     self.docs.cmd = Some(FileCmd::Copy);
                 }
                 ui.separator();
-                if ui.add_enabled(self.open.is_some(), egui::Button::new("Export JPEG…    Shift+Ctrl+E")).clicked() {
+                if ui.add_enabled(self.open.is_some(), egui::Button::new(crate::native::t("Export JPEG…    Shift+Ctrl+E"))).clicked() {
                     self.open_export();
                 }
                 if ui.button("Your Retouch documents").clicked() {
@@ -579,31 +579,31 @@ impl Develop {
                 }
             });
             ui.menu_button("Edit", |ui| {
-                if ui.button("Undo    Ctrl+Z").clicked() {
+                if ui.button(crate::native::t("Undo    Ctrl+Z")).clicked() {
                     self.step_undo(true);
                 }
-                if ui.button("Redo    Shift+Ctrl+Z").clicked() {
+                if ui.button(crate::native::t("Redo    Shift+Ctrl+Z")).clicked() {
                     self.step_undo(false);
                 }
                 ui.separator();
-                if ui.button("Cut    Ctrl+X").clicked() {
+                if ui.button(crate::native::t("Cut    Ctrl+X")).clicked() {
                     self.rt_copy(ui.ctx(), true);
                 }
-                if ui.button("Copy    Ctrl+C").clicked() {
+                if ui.button(crate::native::t("Copy    Ctrl+C")).clicked() {
                     self.rt_copy(ui.ctx(), false);
                 }
-                if ui.add_enabled(self.rt.clip.is_some(), egui::Button::new("Paste    Ctrl+V")).clicked() {
+                if ui.add_enabled(self.rt.clip.is_some(), egui::Button::new(crate::native::t("Paste    Ctrl+V"))).clicked() {
                     self.rt_paste();
                 }
                 ui.separator();
-                if ui.button("Fill with Foreground    Alt+Backspace").clicked() {
+                if ui.button(crate::native::t("Fill with Foreground    Alt+Backspace")).clicked() {
                     self.fill_pub(true);
                 }
-                if ui.button("Fill with Background    Ctrl+Backspace").clicked() {
+                if ui.button(crate::native::t("Fill with Background    Ctrl+Backspace")).clicked() {
                     self.fill_pub(false);
                 }
                 ui.separator();
-                if ui.add_enabled(has_layer || has_sel, egui::Button::new("Free Transform    Ctrl+T")).clicked() {
+                if ui.add_enabled(has_layer || has_sel, egui::Button::new(crate::native::t("Free Transform    Ctrl+T"))).clicked() {
                     self.start_transform();
                 }
                 ui.menu_button("Transform", |ui| {
@@ -624,10 +624,10 @@ impl Develop {
                 });
             });
             ui.menu_button("Layer", |ui| {
-                if ui.button("New Layer    Shift+Ctrl+N").clicked() {
+                if ui.button(crate::native::t("New Layer    Shift+Ctrl+N")).clicked() {
                     self.add_pixel_layer();
                 }
-                if ui.button("Layer Via Copy    Ctrl+J").clicked() {
+                if ui.button(crate::native::t("Layer Via Copy    Ctrl+J")).clicked() {
                     self.rt_key(egui::Key::J, egui::Modifiers::COMMAND);
                 }
                 ui.menu_button("New Adjustment Layer", |ui| {
@@ -658,28 +658,28 @@ impl Develop {
                 });
                 ui.separator();
                 ui.add_enabled_ui(has_layer, |ui| {
-                    if ui.button("Group Layers    Ctrl+G").clicked() {
+                    if ui.button(crate::native::t("Group Layers    Ctrl+G")).clicked() {
                         self.rt_key(egui::Key::G, egui::Modifiers::COMMAND);
                     }
-                    if ui.button("Bring Forward    Ctrl+]").clicked() {
+                    if ui.button(crate::native::t("Bring Forward    Ctrl+]")).clicked() {
                         self.rt_key(egui::Key::CloseBracket, egui::Modifiers::COMMAND);
                     }
-                    if ui.button("Send Backward    Ctrl+[").clicked() {
+                    if ui.button(crate::native::t("Send Backward    Ctrl+[")).clicked() {
                         self.rt_key(egui::Key::OpenBracket, egui::Modifiers::COMMAND);
                     }
                 });
             });
             ui.menu_button("Select", |ui| {
-                if ui.button("All    Ctrl+A").clicked() {
+                if ui.button(crate::native::t("All    Ctrl+A")).clicked() {
                     self.rt_key(egui::Key::A, egui::Modifiers::COMMAND);
                 }
-                if ui.add_enabled(has_sel, egui::Button::new("Deselect    Ctrl+D")).clicked() {
+                if ui.add_enabled(has_sel, egui::Button::new(crate::native::t("Deselect    Ctrl+D"))).clicked() {
                     self.rt_key(egui::Key::D, egui::Modifiers::COMMAND);
                 }
-                if ui.button("Reselect    Shift+Ctrl+D").clicked() {
+                if ui.button(crate::native::t("Reselect    Shift+Ctrl+D")).clicked() {
                     self.rt_key(egui::Key::D, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
                 }
-                if ui.add_enabled(has_sel, egui::Button::new("Inverse    Shift+Ctrl+I")).clicked() {
+                if ui.add_enabled(has_sel, egui::Button::new(crate::native::t("Inverse    Shift+Ctrl+I"))).clicked() {
                     self.rt_key(egui::Key::I, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT);
                 }
                 ui.separator();

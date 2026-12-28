@@ -458,9 +458,9 @@ impl Develop {
                 )
             }
             Some(LookPick::Add) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 let picked = rfd::FileDialog::new().set_title("Add a look (.cube file)").add_filter("Look (.cube)", &["cube", "CUBE"]).pick_file();
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let picked = std::env::var_os("FR4_PICK_FILE").map(std::path::PathBuf::from);
                 if let Some(p) = picked {
                     match flightroom_engine::looks::import(&p) {
@@ -471,7 +471,7 @@ impl Develop {
             }
             Some(LookPick::Folder) => {
                 if let Some(d) = flightroom_engine::looks::dir() {
-                    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                    let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
                     let _ = std::process::Command::new(opener).arg(d).spawn();
                 }
             }

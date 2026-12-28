@@ -4,6 +4,10 @@
 //! installer file, SHA-256) and the installer. A newer build downloads in the
 //! background, is checked against its SHA-256, and installs silently when the
 //! app closes, or at once with "Restart now".
+//!
+//! The Mac app has its own prerelease ("mac", in the flightroom-4 repo) with a
+//! zipped app instead of an installer, so neither system's updates ever touch
+//! the other's. A small script swaps the app once it has closed.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -12,8 +16,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const CHANNEL: &str = "https://github.com/subtlemoon/Flightroom/releases/download/flightroom-4";
+pub const CHANNEL: &str = if cfg!(target_os = "macos") {
+    "https://github.com/subtlemoon/flightroom-4/releases/download/mac"
+} else {
+    "https://github.com/subtlemoon/Flightroom/releases/download/flightroom-4"
+};
 pub const INSTALLER_PREFIX: &str = "Flightroom-4";
+const INSTALLER_EXT: &str = if cfg!(target_os = "macos") { ".zip" } else { ".exe" };
 
 #[derive(Clone, Default)]
 pub struct Status {
@@ -148,7 +157,7 @@ impl Updater {
             self.set("ready", format!("Version {} will install when you close Flightroom", latest.version));
             return Ok(());
         }
-        if !latest.file.starts_with(INSTALLER_PREFIX) || !latest.file.ends_with(".exe") || latest.file.contains(['/', '\\']) {
+        if !latest.file.starts_with(INSTALLER_PREFIX) || !latest.file.ends_with(INSTALLER_EXT) || latest.file.contains(['/', '\\']) {
             return Err("the update lists an unexpected file".into());
         }
         self.set("downloading", format!("Downloading version {}…", latest.version));
@@ -189,12 +198,17 @@ impl Updater {
     /// Starts the downloaded installer silently; `reopen` opens the new version after.
     pub fn install(&self, reopen: bool) -> bool {
         let Some((v, path)) = self.0.lock().unwrap().ready.take() else { return false };
-        let mut cmd = std::process::Command::new(&path);
-        cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]);
-        if reopen {
-            cmd.arg("/relaunch=1");
-        }
-        match cmd.spawn() {
+        let cmd = if cfg!(target_os = "macos") {
+            mac_installer(&path, reopen)
+        } else {
+            let mut cmd = std::process::Command::new(&path);
+            cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]);
+            if reopen {
+                cmd.arg("/relaunch=1");
+            }
+            Ok(cmd)
+        };
+        match cmd.and_then(|mut c| c.spawn()) {
             Ok(_) => {
                 log(&format!("installing {v}"));
                 true
@@ -207,9 +221,42 @@ impl Updater {
     }
 }
 
+/// Swaps the app for the downloaded one after it has closed (update.log says how it went).
+const MAC_SWAP: &str = include_str!("../../../installer/mac-update.sh");
+
+/// The app this program is running from ("/Applications/Flightroom 4.0.app").
+fn mac_app(exe: &std::path::Path) -> Option<PathBuf> {
+    exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(PathBuf::from)
+}
+
+fn mac_installer(zip: &std::path::Path, reopen: bool) -> std::io::Result<std::process::Command> {
+    let app = mac_app(&std::env::current_exe()?).ok_or_else(|| std::io::Error::other("Flightroom isn't running from its app"))?;
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", MAC_SWAP, "flightroom-update"])
+        .arg(std::process::id().to_string())
+        .arg(zip)
+        .arg(app)
+        .arg(if reopen { "1" } else { "0" })
+        .arg(crate::config::data_dir().join("update.log"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Its own group, so it lives on when macOS clears up after the app.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    Ok(cmd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_mac_app() {
+        let app = |p: &str| mac_app(std::path::Path::new(p)).map(|p| p.to_string_lossy().to_string());
+        assert_eq!(app("/Applications/Flightroom 4.0.app/Contents/MacOS/flightroom4").as_deref(), Some("/Applications/Flightroom 4.0.app"));
+        assert_eq!(app("/Users/x/flightroom-4/target/release/flightroom4"), None);
+    }
 
     #[test]
     fn versions_go_preview_beta_rc_release() {

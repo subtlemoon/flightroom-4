@@ -443,7 +443,7 @@ pub struct Docs {
 
 /// Asks for a picture or a Photoshop file (Windows' own file picker).
 fn pick_file() -> Option<PathBuf> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let exts: Vec<&str> = flightroom_core::photolib::JPEG_EXTS
             .iter()
@@ -452,7 +452,7 @@ fn pick_file() -> Option<PathBuf> {
             .collect();
         rfd::FileDialog::new().set_title("Open a picture or Photoshop file").add_filter("Pictures and Photoshop files", &exts).pick_file()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         std::env::var_os("FR4_PICK_FILE").map(PathBuf::from)
     }

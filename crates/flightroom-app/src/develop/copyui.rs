@@ -139,9 +139,9 @@ impl Develop {
                 });
                 ui.add_space(8.0);
                 ui.label(widgets::dim(if d.naming {
-                    "The preset keeps these settings of this photo."
+                    std::borrow::Cow::Borrowed("The preset keeps these settings of this photo.")
                 } else {
-                    "Paste with Ctrl+V. Pick several photos in the filmstrip first (Ctrl+click, Shift+click, Ctrl+A) to paste onto all of them."
+                    crate::native::t("Paste with Ctrl+V. Pick several photos in the filmstrip first (Ctrl+click, Shift+click, Ctrl+A) to paste onto all of them.")
                 }));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {

@@ -263,7 +263,7 @@ impl Library {
                     if widgets::Item::new("Open in Culling").icon("photo").show(ui) {
                         sh.pending = Some(Action::Cull { folder: f.path.clone(), id: String::new() });
                     }
-                    if widgets::Item::new(if cfg!(windows) { "Show in Explorer" } else { "Show in Files" }).icon("folder").show(ui) {
+                    if widgets::Item::new(crate::native::SHOW_IN).icon("folder").show(ui) {
                         crate::cull::reveal(&Path::new(&f.path).join(".").to_string_lossy());
                     }
                     widgets::menu_sep(ui);
@@ -275,7 +275,7 @@ impl Library {
             if folders.is_empty() {
                 lib_note(ui, "Add the folders your photos are in. They stay where they are; the Library only reads them.");
             }
-            if !cfg!(windows) {
+            if cfg!(target_os = "linux") {
                 ui.add_space(6.0);
                 let r = ui.add(egui::TextEdit::singleline(&mut self.typed).hint_text("Folder path").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 5)));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.typed.is_empty() {
@@ -595,7 +595,7 @@ impl Library {
                                 menu_act = Some((k, "develop"));
                             }
                             widgets::menu_sep(ui);
-                            if widgets::Item::new(if cfg!(windows) { "Show in Explorer" } else { "Show in Files" }).icon("folder").show(ui) {
+                            if widgets::Item::new(crate::native::SHOW_IN).icon("folder").show(ui) {
                                 menu_act = Some((k, "reveal"));
                             }
                         } else if widgets::Item::new("Open in Develop").icon("develop").hint("D").show(ui) {
@@ -729,7 +729,7 @@ impl Library {
     fn info(&mut self, ui: &mut Ui, sh: &mut Shared) {
         let picked: Vec<usize> = self.shown.iter().copied().filter(|&i| self.selected.contains(&self.data.photos[i].photo.id)).collect();
         if picked.is_empty() {
-            lib_note(ui, "Pick a photo to see its details, rate it and add keywords. Ctrl+click or Shift+click picks several.");
+            lib_note(ui, &crate::native::t("Pick a photo to see its details, rate it and add keywords. Ctrl+click or Shift+click picks several."));
             return;
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

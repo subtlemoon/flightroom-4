@@ -1,7 +1,8 @@
 // On-device AI for Flightroom 4.0 (moved from 3.x's src-tauri/src/ai.rs, the same
 // models and downloads, without Tauri). On-device AI for Develop: masks (subject, sky, people and their parts, the
 // parts of a landscape) and noise reduction. Models run with ONNX Runtime, on
-// the graphics card through DirectML on Windows and on the CPU otherwise.
+// the graphics card through DirectML on Windows, on Apple's graphics chip
+// (Metal, through WebGPU) on a Mac, and on the CPU otherwise.
 // The runtime and each model download the first time a feature is used, from
 // the app's ai-models release on GitHub, into the app's data folder. Photos
 // never leave the computer.
@@ -52,7 +53,12 @@ pub struct Ai {
     /// When AI masks last ran, and whether a watcher is waiting to free the models after.
     last_use: Mutex<Option<std::time::Instant>>,
     watching: std::sync::atomic::AtomicBool,
+    /// The macOS version, once asked for.
+    os: std::sync::OnceLock<String>,
 }
+
+/// Whether models can run on the graphics card here.
+const GPU: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Models for AI masks stay loaded while you work with them, and go once they've
 /// sat unused this long: they take hundreds of MB (and as much again on the graphics card).
@@ -70,6 +76,7 @@ impl Ai {
             installing: Mutex::new(()),
             last_use: Mutex::new(None),
             watching: std::sync::atomic::AtomicBool::new(false),
+            os: Default::default(),
         }
     }
 
@@ -140,7 +147,8 @@ impl Ai {
     /// "runtime" is the runtime alone (auto-rate's detector is built into the app).
     fn needs(m: &Manifest, feature: &str) -> Result<Vec<FileInfo>, String> {
         let none = Vec::new();
-        let names = m.runtime.get(std::env::consts::OS).ok_or("AI isn't available on this system")?;
+        // The Mac app carries its runtime inside it.
+        let names = if cfg!(target_os = "macos") { &none } else { m.runtime.get(std::env::consts::OS).ok_or("AI isn't available on this system")? };
         let models = if feature == "runtime" { &none } else { m.features.get(feature).ok_or_else(|| format!("unknown AI feature {feature}"))? };
         names.iter().chain(models).map(|n| m.files.iter().find(|f| &f.name == n).cloned().ok_or_else(|| format!("{n} missing from the manifest"))).collect()
     }
@@ -179,11 +187,16 @@ impl Ai {
         if let Some(d) = device.clone() {
             return Ok(d);
         }
-        let lib = self.dir.join(match std::env::consts::OS {
-            "windows" => "onnxruntime.dll",
-            "macos" => "libonnxruntime.dylib",
-            _ => "libonnxruntime.so",
-        });
+        let lib = match std::env::consts::OS {
+            "windows" => self.dir.join("onnxruntime.dll"),
+            // Flightroom 4.0.app/Contents/Frameworks; beside the models when run outside the app.
+            "macos" => std::env::current_exe()
+                .ok()
+                .and_then(|e| Some(e.parent()?.parent()?.join("Frameworks/libonnxruntime.dylib")))
+                .filter(|p| p.exists())
+                .unwrap_or_else(|| self.dir.join("libonnxruntime.dylib")),
+            _ => self.dir.join("libonnxruntime.so"),
+        };
         #[cfg(windows)]
         {
             // ONNX Runtime looks for DirectML.dll by name; loading it first from
@@ -196,7 +209,17 @@ impl Ai {
             }
         }
         ort::init_from(&lib).map_err(|e| format!("Couldn't start the AI runtime: {e}"))?.with_name("flightroom").commit();
-        let d = if cfg!(windows) { "graphics card" } else { "processor" }.to_string();
+        #[cfg(unix)]
+        {
+            // Beside the runtime. Without it models run on the processor.
+            let plugin = lib.with_file_name(format!("libonnxruntime_providers_webgpu.{}", std::env::consts::DLL_EXTENSION));
+            if plugin.exists() {
+                if let Err(e) = ort::environment::Environment::current().and_then(|env| env.register_ep_library("webgpu", &plugin)) {
+                    eprintln!("[ai] no graphics chip for AI: {e}");
+                }
+            }
+        }
+        let d = if GPU { "graphics card" } else { "processor" }.to_string();
         *device = Some(d.clone());
         Ok(d)
     }
@@ -221,12 +244,16 @@ impl Ai {
     /// works in small tiles, which share the chip well, and would take many
     /// minutes on a processor, so it stays on the graphics card.
     fn gpu_for(&self, model: &str) -> bool {
-        if !cfg!(windows) || self.on_cpu.lock().unwrap().contains(model) {
+        if !GPU || self.on_cpu.lock().unwrap().contains(model) {
             return false;
         }
         match self.preference().as_str() {
             "cpu" => false,
             "gpu" => true,
+            // A Mac's graphics chip shares the screen without trouble. The model that
+            // describes photos answers in many tiny steps, which its processor does well,
+            // and the subject model takes 12 GB or more on the chip (7 on the processor).
+            _ if cfg!(target_os = "macos") => !model.starts_with("smolvlm") && model != "birefnet.onnx",
             _ => model == DN_MODEL || gpu::dedicated(),
         }
     }
@@ -277,7 +304,7 @@ impl Ai {
         if !self.gpu_for(model) {
             return run(&s, shape, data);
         }
-        match run(&s, shape.clone(), data.clone()) {
+        match run(&s, shape.clone(), data.clone()).and_then(|r| self.checked(model, &s, &shape, &data, r)) {
             Ok(r) => Ok(r),
             Err(e) => {
                 eprintln!("[ai] {model} failed on the graphics card: {e}; using the processor");
@@ -288,10 +315,59 @@ impl Ai {
         }
     }
 
+    /// A new macOS can bring a graphics driver that gives wrong answers without an
+    /// error, or runs a model slower than the processor. So a model's first answer
+    /// is compared with the processor's, once per macOS version (noted beside the
+    /// models); an Err moves it to the processor. The subject model is left out: it only
+    /// runs here when asked for in Settings, and comparing takes a lot of memory.
+    fn checked(&self, model: &str, s: &Mutex<ort::session::Session>, shape: &[i64], data: &[f32], r: (Vec<i64>, Vec<f32>)) -> Result<(Vec<i64>, Vec<f32>), String> {
+        if !cfg!(target_os = "macos") || model == "birefnet.onnx" {
+            return Ok(r);
+        }
+        let note = self.dir.join(format!("{model}.checked"));
+        let os = self.os.get_or_init(|| {
+            let v = std::process::Command::new("sw_vers").arg("-productVersion").output();
+            v.map(|v| String::from_utf8_lossy(&v.stdout).trim().to_string()).unwrap_or_default()
+        });
+        let kept = std::fs::read_to_string(&note).unwrap_or_default();
+        let verdict = match kept.strip_prefix(&format!("{os} ")) {
+            Some(v) => v.to_string(),
+            None => {
+                let cpu = Mutex::new(open(&self.dir.join(model), false).map_err(|e| e.to_string())?);
+                // The second run of each: the first also gets the model ready.
+                let time = |s: &Mutex<ort::session::Session>| {
+                    run(s, shape.to_vec(), data.to_vec())?;
+                    let t = std::time::Instant::now();
+                    Ok::<_, String>((run(s, shape.to_vec(), data.to_vec())?.1, t.elapsed().as_secs_f64()))
+                };
+                let ((want, slow), (_, fast)) = (time(&cpu)?, time(s)?);
+                let v = if !alike(&want, &r.1) { "wrong" } else if fast > slow * 1.2 { "slow" } else { "ok" };
+                eprintln!("[ai] {model} on macOS {os}: {v} (graphics {fast:.2} s, processor {slow:.2} s)");
+                let _ = std::fs::write(&note, format!("{os} {v}"));
+                v.to_string()
+            }
+        };
+        if verdict == "ok" { Ok(r) } else { Err(format!("the graphics chip is {verdict} on macOS {os}")) }
+    }
+
     /// Frees the models (they take a lot of memory); they load again when needed.
     pub fn release(&self) {
         self.sessions.lock().unwrap().clear();
     }
+}
+
+/// Whether two answers of a model are the same but for rounding: how far apart
+/// they are on average, against how much the right one varies.
+fn alike(want: &[f32], got: &[f32]) -> bool {
+    if want.len() != got.len() || want.is_empty() {
+        return false;
+    }
+    let n = want.len() as f64;
+    let mean = want.iter().map(|&v| v as f64).sum::<f64>() / n;
+    let spread = want.iter().map(|&v| (v as f64 - mean).abs()).sum::<f64>() / n;
+    let off = want.iter().zip(got).map(|(&a, &b)| (a as f64 - b as f64).abs()).sum::<f64>() / n;
+    // (NaN compares false: not alike.)
+    off <= 0.05 * spread + 0.002
 }
 
 fn open(path: &Path, gpu: bool) -> Result<ort::session::Session, ort::Error> {
@@ -299,9 +375,29 @@ fn open(path: &Path, gpu: bool) -> Result<ort::session::Session, ort::Error> {
     let mut b = ort::session::Session::builder()?;
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     if gpu {
-        // DirectML wants these. The fast graphics card, on laptops with two.
-        b = b.with_memory_pattern(false)?.with_parallel_execution(false)?;
-        b = b.with_execution_providers([ort::ep::DirectML::default().with_performance_preference(ort::ep::directml::PerformancePreference::HighPerformance).build()])?;
+        #[cfg(unix)]
+        {
+            let env = ort::environment::Environment::current()?;
+            let chip: Vec<_> = env.devices().filter(|d| d.ep().is_ok_and(|e| e.starts_with("WebGpu"))).take(1).collect();
+            if chip.is_empty() {
+                return Err(ort::Error::new("no graphics chip for AI here"));
+            }
+            // The subject model splits its data into 16 or 32 at once, more than the chip
+            // takes in one go (10), so those steps run on the processor. Their names
+            // are "/decoder/Split", "/decoder/Split_1" to "_58".
+            let mut options = Vec::new();
+            if path.file_name().is_some_and(|n| n == "birefnet.onnx") {
+                let steps: String = (1..=58).map(|n| format!("\n/decoder/Split_{n}")).collect();
+                options.push(("WebGpuExecutionProvider.forceCpuNodeNames".to_string(), format!("/decoder/Split{steps}")));
+            }
+            b = b.with_devices(chip, Some(&options))?;
+        }
+        #[cfg(windows)]
+        {
+            // DirectML wants these. The fast graphics card, on laptops with two.
+            b = b.with_memory_pattern(false)?.with_parallel_execution(false)?;
+            b = b.with_execution_providers([ort::ep::DirectML::default().with_performance_preference(ort::ep::directml::PerformancePreference::HighPerformance).build()])?;
+        }
         b = b.with_intra_threads(cores)?;
     } else {
         // Memory goes back after each run instead of being kept for the next,
@@ -1396,6 +1492,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wrong_answers_are_told_from_rounding() {
+        let want: Vec<f32> = (0..1000).map(|k| (k % 100) as f32 / 100.0).collect();
+        assert!(alike(&want, &want.iter().map(|v| v + 0.004).collect::<Vec<_>>()));
+        // Scrambled, flat, or not numbers at all.
+        assert!(!alike(&want, &want.iter().rev().copied().collect::<Vec<_>>()));
+        assert!(!alike(&want, &vec![0.5; 1000]));
+        assert!(!alike(&want, &vec![f32::NAN; 1000]));
+        assert!(!alike(&want, &want[1..]));
+    }
+
+    #[test]
     fn mask_pictures_are_checked() {
         assert_eq!(mask_picture_bytes(2048, 1365, 2048 * 1365 * 4), Ok(2048 * 1365 * 4));
         assert!(mask_picture_bytes(2048, 1365, 2048 * 1365 * 4 - 1).is_err());
@@ -1518,6 +1625,57 @@ mod tests {
         let out = denoise(&ai, (300, 200), [2.0, 1.0, 1.5], |_, _, w, h| vec![0.2; w * h * 3], &std::sync::atomic::AtomicBool::new(false), |_, _| {}).unwrap();
         assert_eq!(out.len(), 300 * 200 * 3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// How fast each model runs on the processor and on the graphics card, and how far
+    /// apart their answers are: FR4_AI=<models folder> FR4_MODEL=<file, or all>
+    /// cargo test --release -p flightroom-ai speed -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn speed() {
+        let dir = PathBuf::from(std::env::var("FR4_AI").unwrap());
+        let only = std::env::var("FR4_MODEL").unwrap_or_else(|_| "all".into());
+        let ai = Ai::new(dir.clone());
+        ai.engine().unwrap();
+        for (model, shape) in [(DN_MODEL, vec![1i64, 3, 256, 256]), ("birefnet.onnx", vec![1, 3, 1024, 1024]), ("ade20k.onnx", vec![1, ADE as i64, ADE as i64, 3]), ("selfie_multiclass.onnx", vec![1, 256, 256, 3])] {
+            if only != "all" && !model.starts_with(&only) {
+                continue;
+            }
+            let n = shape.iter().product::<i64>() as usize;
+            // Something with edges and gradients in it, not noise.
+            let x: Vec<f32> = (0..n).map(|k| (((k % 977) as f32 / 977.0) + if (k / 4099) % 2 == 0 { 0.3 } else { 0.0 }) / 1.3).collect();
+            let mut want: Vec<f32> = Vec::new();
+            for gpu in [false, true] {
+                let t = std::time::Instant::now();
+                let s = match open(&dir.join(model), gpu) {
+                    Ok(s) => Mutex::new(s),
+                    Err(e) => {
+                        eprintln!("SPEED {model} gpu={gpu}: {e}");
+                        continue;
+                    }
+                };
+                let load = t.elapsed().as_secs_f64();
+                let mut times = Vec::new();
+                let mut y = Vec::new();
+                for _ in 0..3 {
+                    let t = std::time::Instant::now();
+                    match run(&s, shape.clone(), x.clone()) {
+                        Ok(r) => y = r.1,
+                        Err(e) => {
+                            eprintln!("SPEED {model} gpu={gpu}: {e}");
+                            break;
+                        }
+                    }
+                    times.push(format!("{:.2}", t.elapsed().as_secs_f64()));
+                }
+                if !gpu {
+                    want = y.clone();
+                }
+                let worst = want.iter().zip(&y).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+                let mean = want.iter().zip(&y).map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / y.len().max(1) as f64;
+                eprintln!("SPEED {model} gpu={gpu} load {load:.1} s, runs {} s, differs mean {mean:.5} worst {worst:.4} of {} values", times.join(" "), y.len());
+            }
+        }
     }
 
     #[test]

@@ -94,7 +94,14 @@ fn cloud_only(p: &Path) -> bool {
     const RECALL_ON_DATA_ACCESS: u32 = 0x400000;
     fs::metadata(p).is_ok_and(|m| m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0)
 }
-#[cfg(not(windows))]
+/// The same on a Mac: files iCloud Drive keeps only online ("dataless").
+#[cfg(target_os = "macos")]
+fn cloud_only(p: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    fs::metadata(p).is_ok_and(|m| m.st_flags() & SF_DATALESS != 0)
+}
+#[cfg(not(any(windows, target_os = "macos")))]
 fn cloud_only(_: &Path) -> bool {
     false
 }
