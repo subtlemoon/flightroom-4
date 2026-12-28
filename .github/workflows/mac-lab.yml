@@ -4,91 +4,32 @@ on:
     branches: [claude/project-thread-almi5t]
 permissions:
   contents: read
-  actions: read
-env:
-  MACOSX_DEPLOYMENT_TARGET: "14.0"
 jobs:
-  mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-14, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 80
+  subject:
+    runs-on: macos-26
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
-        with: { persist-credentials: false }
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: '${{ matrix.os }}' }
-      - name: Machine
-        run: sw_vers; sysctl -n machdep.cpu.brand_string hw.memsize hw.ncpu; system_profiler SPDisplaysDataType | head -30
-      - name: Runtime
-        run: |
-          curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz -o ort.tgz
-          echo "93787795f47e1eee369182e43ed51b9e5da0878ab0346aecf4258979b8bba989  ort.tgz" | shasum -a 256 -c
-          mkdir ort && tar xzf ort.tgz -C ort --strip-components 2
-          curl -fsSL https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl -o w.zip && unzip -qj w.zip '*.dylib' -d ort
-      - name: Build
-        run: |
-          time cargo build --release -p flightroom-app -p flightroom-engine
-          mkdir -p tests
-          cargo test --release --no-run --message-format=json -p flightroom-app -p flightroom-ai -p flightroom-core -p flightroom-engine | python3 -c "
-          import json,sys,shutil
-          for l in sys.stdin:
-              try: m=json.loads(l)
-              except ValueError: continue
-              if m.get('reason')=='compiler-artifact' and m.get('executable') and m['profile']['test']:
-                  n=m['target']['name']; shutil.copy(m['executable'],'tests/'+n); print(n)"
-          cp target/release/fr4 tests/
-      - name: Bundle
-        run: |
-          v=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys;print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='flightroom-app'))")
-          installer/mac-bundle.sh target/release/flightroom4 ort "$v" out
-      - uses: actions/download-artifact@v6
-        with: { name: photos, path: photos, run-id: 52370873934, github-token: '${{ github.token }}' }
-      - name: Install as a person would
-        run: |
-          (cd out && python3 -m http.server 8123 >/dev/null 2>&1 &) ; sleep 2
-          curl -fsSL http://localhost:8123/install.sh | FLIGHTROOM_FROM=http://localhost:8123 FLIGHTROOM_NO_OPEN=1 sh
-          ls -la /Applications | grep -i flight
-          spctl -a -vv "/Applications/Flightroom 4.0.app" 2>&1 || true
-        if: always()
-      - name: The real window
-        run: |
-          shot() { sleep "$2"; screencapture -x -t jpg /tmp/$1.jpg; sips -Z 1600 -s formatOptions 60 /tmp/$1.jpg --out /tmp/$1.jpg >/dev/null; p=$(pgrep -x flightroom4); echo "MEM $1 $(footprint -p $p 2>/dev/null | grep -i 'phys_footprint\|Footprint:' | head -2 | tr '\n' ' ') rss $(ps -o rss= -p $p)"; echo "IMG $1"; base64 -i /tmp/$1.jpg | fold -w 1000 | sed "s/^/B64 $1 /"; echo; }
-          d="$HOME/Library/Application Support/com.jaewon.flightroom4"; mkdir -p "$d"
-          first=$(ls $PWD/photos/* | head -1)
-          open "/Applications/Flightroom 4.0.app"
-          shot home 12
-          osascript -e 'quit app "Flightroom 4.0"' || pkill -x flightroom4; sleep 2
-          ls -la "$d"; cat "$d/settings.json" | head -c 1500; echo
-          for tab in cull develop; do
-            python3 - "$d/settings.json" "$first" $tab "$PWD/photos" <<'P'
-          import json,sys
-          f,p,t,dir=sys.argv[1:]
-          try: c=json.load(open(f))
-          except Exception: c={}
-          c.update(start_page='last',tab=t,last_photo=p,recent=[dir])
-          json.dump(c,open(f,'w'))
+      - run: |
+          python3 -m venv v; . v/bin/activate; pip install -q onnxruntime==1.24.4 onnxruntime-ep-webgpu==0.6.0 numpy
+          curl -fsSL https://github.com/subtlemoon/Flightroom/releases/download/ai-models-1/birefnet.onnx -o m.onnx
+          cat > w.py <<'P'
+          import onnxruntime as ort, numpy as np, sys, time, os
+          a=sys.argv[1:]
+          so=ort.SessionOptions()
+          if a[0]=="cpu":
+              so.enable_cpu_mem_arena=False; s=ort.InferenceSession("m.onnx",so,providers=["CPUExecutionProvider"])
+          else:
+              import onnxruntime_ep_webgpu as w
+              ort.register_execution_provider_library("webgpu",w.get_library_path())
+              d=[x for x in ort.get_ep_devices() if x.ep_name.startswith("WebGpu")][:1]
+              o=dict(x.split("=",1) for x in a[1:])
+              o["forceCpuNodeNames"]="\n".join(["/decoder/Split"]+[f"/decoder/Split_{i}" for i in range(1,59)])
+              so.add_provider_for_devices(d,o); s=ort.InferenceSession("m.onnx",so)
+          k=np.arange(3*1024*1024); x=(((k%977)/977.0+np.where((k//4099)%2==0,0.3,0.0))/1.3).astype(np.float32).reshape(1,3,1024,1024)
+          for n in range(2):
+              t=time.time(); y=s.run(None,{s.get_inputs()[0].name:x})[-1]; print("RES",a,"run",round(time.time()-t,2),flush=True)
+          if os.path.exists("cpu.npy"): c=np.load("cpu.npy"); print("RES differs mean",abs(c-y).mean(),"max",abs(c-y).max(),"spread",c.std())
+          if a[0]=="cpu": np.save("cpu.npy",y)
           P
-            open "/Applications/Flightroom 4.0.app"
-            shot $tab 25
-            osascript -e 'quit app "Flightroom 4.0"' || true; sleep 3; pkill -x flightroom4 || true
-          done
-          cat "$d"/logs/* 2>/dev/null | tail -40; cat "$d/update.log" | tail; ls ~/Library/Logs/DiagnosticReports 2>/dev/null
-        if: always()
-      - run: |
-          for t in flightroom_core flightroom_engine flightroom_ai flightroom4 gear_parity; do
-            d=crates/flightroom-core; [ $t = flightroom_engine ] && d=crates/flightroom-engine; [ $t = flightroom_ai ] && d=crates/flightroom-ai; [ $t = flightroom4 ] && d=crates/flightroom-app
-            [ -f tests/$t ] || { echo "no $t"; continue; }
-            echo "== $t"; (cd $d && ../../tests/$t 2>&1 | tail -30)
-          done
-        if: always()
-      - run: |
-          mkdir ai; cp ort/*.dylib ai/
-          for f in scunet.onnx birefnet.onnx ade20k.onnx selfie_multiclass.onnx; do curl -fsSL https://github.com/subtlemoon/Flightroom/releases/download/ai-models-1/$f -o ai/$f; done
-          for m in scunet selfie ade20k birefnet; do
-            FR4_AI=$PWD/ai FR4_MODEL=$m perl -e 'alarm 240; exec @ARGV' tests/flightroom_ai speed --ignored --nocapture 2>&1 | grep -v "^$" | tail -8 | cut -c1-400
-          done
-        if: always()
+          go() { /usr/bin/time -l perl -e 'alarm 200; exec @ARGV' python3 w.py "$@" 2>&1 | grep -E "^RES|FAIL|rror|peak memory|maximum res" | cut -c1-500; echo; }
+          go cpu; go gpu; go gpu storageBufferCacheMode=lazyRelease; go gpu storageBufferCacheMode=simple; go gpu storageBufferCacheMode=disabled; go gpu preferredLayout=NCHW
