@@ -1,0 +1,67 @@
+# Checks the Siril builds the Astro tab downloads (crates/flightroom-app/src/astro/setup.rs):
+# their checksums, where siril-cli is inside, and that it answers commands sent
+# to it one at a time. Run by hand after changing Siril's version there.
+name: Check Siril
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/project-thread-qytez4"]
+    paths: [".github/workflows/siril-check.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, file: siril-1.4.6-ucrt64_win.zip }
+          - { os: macos-26, file: siril-1.4.6-arm64.dmg }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Get and open it
+        shell: bash
+        run: |
+          curl -fsSL "https://free-astro.org/download/${{ matrix.file }}" -o s.bin
+          ls -l s.bin
+          python3 -c "import hashlib;print('SHA256', hashlib.sha256(open('s.bin','rb').read()).hexdigest())"
+          mkdir siril
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            mv s.bin s.zip
+            /c/Windows/System32/tar.exe -xf s.zip -C siril
+          else
+            mkdir m && hdiutil attach s.bin -nobrowse -readonly -mountpoint "$PWD/m" >/dev/null
+            ls -la m; ditto m/*.app siril/Siril.app; hdiutil detach "$PWD/m"
+          fi
+          du -sh siril; find siril -maxdepth 3 | head -20; find siril -name 'siril-cli*'
+      - name: Talk to it
+        shell: bash
+        run: |
+          cat > t.py <<'P'
+          import glob,os,subprocess,time,urllib.request
+          exe=os.path.abspath([p for p in glob.glob('siril/**/siril-cli*',recursive=True) if os.path.isfile(p)][0])
+          os.makedirs('w é',exist_ok=True); os.chdir('w é'); open('ini','w').write('[core]\n')
+          p=subprocess.Popen([exe,'-i','ini','-d','.','-s','-'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+          def run(c,n):
+              t=time.time(); p.stdin.write((c+f'\n# FR-DONE {n}\n').encode()); p.stdin.flush()
+              while True:
+                  l=p.stdout.readline()
+                  if not l: print('EOF',p.poll()); return False
+                  if n in(0,2) or b'rror' in l: print('  ',l[:200])
+                  if b'FR-DONE %d'%n in l: print(c.replace('\n','; ')[:90],round(time.time()-t,3)); return True
+          run('requires 1.4.0\nsetmem 0.6',0)
+          # A real sky from Siril's own field finder isn't at hand: a plain gradient with noise.
+          import array,random
+          w,h=1200,800; r=random.Random(1)
+          head=''.join(f'{a:<8}= {b:>20}'.ljust(80) for a,b in(('SIMPLE','T'),('BITPIX',16),('NAXIS',3),('NAXIS1',w),('NAXIS2',h),('NAXIS3',3),('BZERO',32768),('BSCALE',1)))+'END'.ljust(80)
+          a=array.array('h',[int(1500+x%w+r.gauss(0,60))-32768 for x in range(w*h*3)])
+          a.byteswap(); b=head.ljust(2880).encode()+a.tobytes(); open('b.fit','wb').write(b+b'\0'*(-len(b)%2880))
+          for i in range(3): run('load b\nsubsky -rbf\nautostretch\nsatu 0.5 1\nsave q',i+1)
+          print(sorted(os.listdir('.'))); print(open('ini').read()[:300])
+          p.stdin.close(); print('exit',p.wait(20))
+          P
+          python3 t.py
