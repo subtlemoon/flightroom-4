@@ -131,7 +131,8 @@ impl Siril {
         }
     }
 
-    fn stop(&mut self) {
+    /// Closes it; the next commands start it again.
+    pub fn stop(&mut self) {
         if let Some(mut s) = self.live.take() {
             drop(s.to.take());
             let _ = s.child.kill();

@@ -26,6 +26,8 @@ pub enum Action {
     Cull { folder: String, id: String },
     /// Develop these photos, starting at the given one.
     Develop { list: Vec<Photo>, at: usize },
+    /// Open this photo in Astro, or stack several.
+    Astro(Vec<PathBuf>),
 }
 
 pub struct Library {

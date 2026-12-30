@@ -1,4 +1,4 @@
-//! Small numeric helpers: medians, noise, least squares, blurs and maps.
+//! Small numeric helpers: medians, noise, blurs and maps.
 
 use rayon::prelude::*;
 
@@ -27,56 +27,6 @@ pub fn med_mad(v: &mut [f32]) -> (f32, f32) {
         *x = (*x - m).abs();
     }
     (m, 1.4826 * median(v))
-}
-
-/// Solves a x = b (n x n, row major) by Gaussian elimination with pivoting.
-pub fn solve(a: &mut [f64], b: &mut [f64]) -> Option<Vec<f64>> {
-    let n = b.len();
-    for c in 0..n {
-        let p = (c..n).max_by(|&i, &j| a[i * n + c].abs().total_cmp(&a[j * n + c].abs()))?;
-        if a[p * n + c].abs() < 1e-14 {
-            return None;
-        }
-        if p != c {
-            for k in 0..n {
-                a.swap(p * n + k, c * n + k);
-            }
-            b.swap(p, c);
-        }
-        for r in c + 1..n {
-            let f = a[r * n + c] / a[c * n + c];
-            if f != 0.0 {
-                for k in c..n {
-                    a[r * n + k] -= f * a[c * n + k];
-                }
-                b[r] -= f * b[c];
-            }
-        }
-    }
-    for r in (0..n).rev() {
-        let s: f64 = (r + 1..n).map(|k| a[r * n + k] * b[k]).sum();
-        b[r] = (b[r] - s) / a[r * n + r];
-    }
-    b.iter().all(|v| v.is_finite()).then(|| b.to_vec())
-}
-
-/// Least squares: rows of `n` terms and the value each should give.
-pub fn lstsq(n: usize, rows: impl Iterator<Item = (Vec<f64>, f64)>) -> Option<Vec<f64>> {
-    let (mut a, mut b) = (vec![0.0; n * n], vec![0.0; n]);
-    let mut count = 0;
-    for (t, v) in rows {
-        count += 1;
-        for i in 0..n {
-            b[i] += t[i] * v;
-            for j in 0..n {
-                a[i * n + j] += t[i] * t[j];
-            }
-        }
-    }
-    if count < n {
-        return None;
-    }
-    solve(&mut a, &mut b)
 }
 
 /// The Gaussian weights 0..=r (one side), summing to 1 over both.
@@ -130,11 +80,6 @@ pub fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     convolve(src, w, h, &kernel(sigma), 1)
 }
 
-/// The B3 spline of the "a trous" wavelets, holes 2^j apart.
-pub fn atrous(src: &[f32], w: usize, h: usize, j: usize) -> Vec<f32> {
-    convolve(src, w, h, &[6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0], 1 << j)
-}
-
 pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -176,19 +121,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn solves_and_fits() {
-        let x = solve(&mut [2.0, 1.0, 1.0, 3.0], &mut [5.0, 10.0]).unwrap();
-        assert!((x[0] - 1.0).abs() < 1e-9 && (x[1] - 3.0).abs() < 1e-9);
-        let c = lstsq(2, (0..9).map(|i| (vec![1.0, i as f64], 2.0 + 0.5 * i as f64))).unwrap();
-        assert!((c[0] - 2.0).abs() < 1e-9 && (c[1] - 0.5).abs() < 1e-9);
-        assert!(lstsq(3, (0..2).map(|_| (vec![1.0; 3], 1.0))).is_none());
-    }
-
-    #[test]
     fn blurs_keep_the_light() {
         let mut p = vec![0f32; 41 * 31];
         p[15 * 41 + 20] = 1.0;
-        for b in [blur(&p, 41, 31, 2.0), atrous(&p, 41, 31, 1)] {
+        for b in [blur(&p, 41, 31, 2.0)] {
             assert!((b.iter().sum::<f32>() - 1.0).abs() < 1e-4);
             assert!((b[15 * 41 + 18] - b[15 * 41 + 22]).abs() < 1e-7);
         }

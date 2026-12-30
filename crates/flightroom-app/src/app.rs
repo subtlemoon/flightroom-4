@@ -80,6 +80,7 @@ enum Tab {
     Library,
     Cull,
     Develop,
+    Astro,
     Settings,
     Gear,
 }
@@ -90,6 +91,9 @@ pub struct App {
     library: Library,
     cull: Cull,
     develop: Develop,
+    astro: crate::astro::Astro,
+    /// Left Astro at, as `away` for Develop.
+    astro_away: Option<std::time::Instant>,
     gear: crate::gearui::GearUi,
     /// Settings' AI card, filled on a worker thread (checking the models can reach the network).
     ai_status: Arc<std::sync::Mutex<Option<flightroom_ai::Status>>>,
@@ -196,6 +200,7 @@ impl App {
             "gear-page" => Tab::Gear,
             "cull" | "develop" => Tab::Cull,
             "library" => Tab::Library,
+            "astro" => Tab::Astro,
             "mygear" => {
                 start_gear = Some(crate::gearui::Page::Mine);
                 Tab::Gear
@@ -251,6 +256,8 @@ impl App {
             library,
             cull,
             develop: Develop::new(ai),
+            astro: crate::astro::Astro::new(),
+            astro_away: None,
             gear: {
                 let mut g = crate::gearui::GearUi::new(&cc.egui_ctx);
                 if let Some(p) = start_gear {
@@ -315,9 +322,9 @@ impl App {
         }
     }
 
-    /// Develop and the Library show the sidebar as a slim strip of icons (3.x .app.rail).
+    /// Develop, Astro and the Library show the sidebar as a slim strip of icons (3.x .app.rail).
     fn rail(&self) -> bool {
-        matches!(self.tab, Tab::Develop | Tab::Library)
+        matches!(self.tab, Tab::Develop | Tab::Library | Tab::Astro)
     }
 
     /// The sidebar (3.x App.jsx): Home; Gear; Photos; Groups; then the gear list's
@@ -380,6 +387,7 @@ impl App {
                 go(ui, "photo", "Culling", Tab::Cull, self);
                 go(ui, "develop", "Develop", Tab::Develop, self);
                 go(ui, "heal", "Retouch", Tab::Develop, self);
+                go(ui, "astro", "Astro", Tab::Astro, self);
                 let mut add = false;
                 label(ui, "Groups", Some(&mut add));
                 if add {
@@ -549,6 +557,7 @@ impl App {
         if t == Tab::Develop {
             self.away = None;
         }
+        self.astro_away = (self.tab == Tab::Astro && t != Tab::Astro).then(std::time::Instant::now).or(self.astro_away).filter(|_| t != Tab::Astro);
         if t == Tab::Develop && !self.develop.has_photo() {
             if let Some(Action::Develop { list, at }) = self.cull.develop_list() {
                 self.sh.pending = Some(Action::Develop { list, at });
@@ -563,6 +572,7 @@ impl App {
         let name = match t {
             Tab::Cull => "cull",
             Tab::Develop => "develop",
+            Tab::Astro => "astro",
             Tab::Gear => "gear",
             Tab::Home => "home",
             _ => "library",
@@ -623,7 +633,7 @@ impl App {
         if ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt || i.modifiers.command) {
             return;
         }
-        let photo_page = matches!(self.tab, Tab::Cull | Tab::Develop | Tab::Library);
+        let photo_page = matches!(self.tab, Tab::Cull | Tab::Develop | Tab::Library | Tab::Astro);
         let c = &mut self.sh.cfg;
         let (f6, f7, f8, tab) = ctx.input(|i| (i.key_pressed(egui::Key::F6), i.key_pressed(egui::Key::F7), i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::Tab) && !i.modifiers.shift));
         if !(f6 || f7 || f8 || (tab && photo_page)) {
@@ -1090,7 +1100,7 @@ impl App {
                         widgets::card(ui, |ui| {
                             sec_title(ui, "Start page");
                             let groups: Vec<(String, String)> = self.gear.g.groups().iter().map(|g| (format!("group:{}", g["id"].as_str().unwrap_or("")), g["name"].as_str().unwrap_or("").to_string())).collect();
-                            let pages = [("last", "Last open screen"), ("home", "Home"), ("cull", "Culling"), ("develop", "Develop"), ("library", "Library"), ("mygear", "My Gear"), ("catalog", "Catalog"), ("news", "News")];
+                            let pages = [("last", "Last open screen"), ("home", "Home"), ("cull", "Culling"), ("develop", "Develop"), ("astro", "Astro"), ("library", "Library"), ("mygear", "My Gear"), ("catalog", "Catalog"), ("news", "News")];
                             let mut sp = self.sh.cfg.start_page.clone();
                             let label = pages.iter().find(|p| p.0 == sp).map(|p| p.1.to_string()).or_else(|| groups.iter().find(|g| g.0 == sp).map(|g| g.1.clone())).unwrap_or_else(|| "Home".into());
                             update_row(ui, |ui| {
@@ -1168,12 +1178,13 @@ impl App {
                         });
                         widgets::card(ui, |ui| {
                             sec_title(ui, "About Flightroom 4.0");
-                            muted_p(ui, &format!("Version {}. The all-Rust rebuild: Library, Culling, Develop with masks, looks, presets and AI, Retouch with layers and Photoshop documents, Export, and your gear.", env!("CARGO_PKG_VERSION")));
+                            muted_p(ui, &format!("Version {}. The all-Rust rebuild: Library, Culling, Develop with masks, looks, presets and AI, Retouch with layers and Photoshop documents, Astro for the night sky, Export, and your gear.", env!("CARGO_PKG_VERSION")));
                             muted_p(ui, if MAC {
                                 "Stars and edits are kept in sidecars beside your photos, the same ones Lightroom and Flightroom on Windows read and write."
                             } else {
                                 "It has its own install, settings and thumbnails, and never changes Flightroom 3.x. Both read and write the same stars and edits in your sidecars."
                             });
+                            small_p(ui, &format!("The Astro tab uses Siril {} (siril.org, GPL v3 or later) for stacking and processing: {}. {}", crate::astro::setup::VERSION, crate::astro::setup::CITE, crate::astro::setup::CITE_LINK));
                             small_p(ui, &format!("Its files: {}", config::data_dir().display()));
                         });
                         ui.label(widgets::small("Specs and compatibility data are a starting point. Check the maker's website before buying."));
@@ -1283,6 +1294,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.astro.close();
         self.remember();
         self.updates.install(false);
     }
@@ -1321,6 +1333,7 @@ impl eframe::App for App {
                 self.sh.cfg.save();
             }
         }
+        self.astro.poll(&ctx, &mut self.sh);
         match self.tab {
             Tab::Home => self.home(ui),
             Tab::Library => {
@@ -1330,6 +1343,7 @@ impl eframe::App for App {
             }
             Tab::Cull => self.cull.ui(ui, &mut self.sh),
             Tab::Develop => self.develop.ui(ui, &mut self.sh),
+            Tab::Astro => self.astro.ui(ui, &mut self.sh),
             Tab::Settings => self.settings(ui),
             Tab::Gear => {
                 self.gear.ui(ui);
@@ -1348,7 +1362,21 @@ impl eframe::App for App {
                 self.away = Some(std::time::Instant::now() - RELEASE_AFTER + std::time::Duration::from_secs(10));
             }
         }
+        if let Some(t) = self.astro_away {
+            let left = RELEASE_AFTER.saturating_sub(t.elapsed());
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            } else if self.astro.release() {
+                self.astro_away = None;
+            } else {
+                self.astro_away = Some(std::time::Instant::now() - RELEASE_AFTER + std::time::Duration::from_secs(10));
+            }
+        }
         match self.sh.pending.take() {
+            Some(Action::Astro(files)) => {
+                self.switch(Tab::Astro);
+                self.astro.take(&ctx, &mut self.sh, files);
+            }
             Some(Action::Cull { folder, id }) => {
                 self.link.for_cull = None;
                 self.switch(Tab::Cull);
@@ -1710,6 +1738,123 @@ mod shots {
         settle(&mut h);
         assert!(h.state().develop.has_open());
         save(&mut h, "cloud-after");
+    }
+
+    /// The Astro tab, from stacking to export: FR4_HOME=<empty> FR4_SIRIL=<siril-cli>
+    /// FR4_SKY=<folder with lights, darks, flats, biases> FR4_SHOTS=<out>, and FR4_RAW=<any RAW>.
+    #[test]
+    #[ignore]
+    fn astro_shots() {
+        let sky = PathBuf::from(std::env::var("FR4_SKY").unwrap());
+        let list = |d: &str| std::fs::read_dir(sky.join(d)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect::<Vec<_>>();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        /// Until the workers have nothing left to do.
+        fn done(h: &mut egui_kittest::Harness<'_, App>, secs: u64) {
+            let t = std::time::Instant::now();
+            brief(h);
+            while h.state().astro.test_busy() {
+                h.step();
+                std::thread::sleep(Duration::from_millis(30));
+                assert!(t.elapsed() < Duration::from_secs(secs), "still busy");
+            }
+            brief(h);
+            if let Some(t) = &h.state().sh.toast {
+                eprintln!("toast: {}", t.0);
+            }
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().switch(Tab::Astro);
+        brief(&mut h);
+        save(&mut h, "astro-0-empty");
+        {
+            let app = h.state_mut();
+            app.astro.take(&ctx, &mut app.sh, list("lights"));
+            app.astro.test_frames(list("darks"), list("flats"), list("biases"));
+        }
+        brief(&mut h);
+        save(&mut h, "astro-1-stack");
+        h.state_mut().astro.test_stack(&ctx);
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        save(&mut h, "astro-2-stacking");
+        done(&mut h, 120);
+        assert!(h.state().astro.test_open().is_some(), "the stack is open");
+        h.state_mut().sh.toast = None;
+        brief(&mut h);
+        save(&mut h, "astro-3-auto");
+        // The nebula sliders and a brush, by hand.
+        let t = std::time::Instant::now();
+        let p = |x: f32, y: f32| egui::pos2(56.0 + x * (1440.0 - 56.0 - 316.0), 96.0 + y * (900.0 - 96.0));
+        let line = |a: f32, b: f32, c: f32, d: f32| (0..=12).map(|i| p(a + (c - a) * i as f32 / 12.0, b + (d - b) * i as f32 / 12.0)).map(|q| (q.x, q.y)).collect::<Vec<_>>();
+        h.state_mut().astro.test_tool(flightroom_astro::nebula::Tool::Blue);
+        drag_on(&mut h, &line(0.50, 0.35, 0.60, 0.55), Default::default());
+        h.state_mut().astro.test_tool(flightroom_astro::nebula::Tool::Gold);
+        drag_on(&mut h, &line(0.66, 0.40, 0.70, 0.60), Default::default());
+        done(&mut h, 20);
+        eprintln!("two strokes in {:?}", t.elapsed());
+        assert_eq!(h.state().astro.test_strokes(), 2);
+        save(&mut h, "astro-4-brush");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        done(&mut h, 20);
+        assert_eq!(h.state().astro.test_strokes(), 1, "undo takes back one stroke");
+        h.key_press(egui::Key::Backslash);
+        done(&mut h, 20);
+        save(&mut h, "astro-5-before");
+        h.key_press(egui::Key::Backslash);
+        h.state_mut().sh.cfg.astro_open = ["background", "color", "detail", "stretch", "nebula", "stars", "finish"].map(String::from).to_vec();
+        h.state_mut().astro.test_stars();
+        done(&mut h, 60);
+        save(&mut h, "astro-6-panel");
+        // Zoomed in: full size comes once the edits settle.
+        h.key_press(egui::Key::Escape);
+        brief(&mut h);
+        h.hover_at(p(0.4, 0.5));
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p(0.4, 0.5), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.step();
+        h.event(egui::Event::PointerButton { pos: p(0.4, 0.5), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        for _ in 0..30 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        save(&mut h, "astro-7-zoom-first");
+        done(&mut h, 120);
+        save(&mut h, "astro-7-zoom");
+        // Export, then a RAW straight from a camera.
+        for q in [None, Some(95)] {
+            let app = h.state_mut();
+            app.astro.test_export(&mut app.sh, q);
+            done(&mut h, 120);
+        }
+        let out: Vec<PathBuf> = std::fs::read_dir(sky.join("lights/Flightroom Astro")).unwrap().map(|e| e.unwrap().path()).collect();
+        eprintln!("{out:?}");
+        assert!([".fit", ".tif", ".jpg"].iter().all(|x| out.iter().any(|p| p.to_string_lossy().ends_with(x))));
+        println!("RAM {} MB", rss_mb());
+        if let Ok(raw) = std::env::var("FR4_RAW") {
+            {
+                let app = h.state_mut();
+                app.astro.take(&ctx, &mut app.sh, vec![raw.into()]);
+            }
+            done(&mut h, 60);
+            save(&mut h, "astro-8-raw");
+        }
+        // The first photo again: its edits are still there.
+        let fit = out.iter().find(|p| p.extension().is_some_and(|x| x == "fit")).unwrap().clone();
+        {
+            let app = h.state_mut();
+            app.astro.take(&ctx, &mut app.sh, vec![fit]);
+        }
+        done(&mut h, 60);
+        assert_eq!(h.state().astro.test_strokes(), 1, "edits are kept");
+        h.state_mut().switch(Tab::Home);
+        brief(&mut h);
+        save(&mut h, "astro-9-sidebar");
+        assert!(h.state_mut().astro.release());
+        h.state_mut().astro.close();
+        let work = config::data_dir().join("siril/work");
+        assert_eq!(std::fs::read_dir(work).map_or(0, |d| d.count()), 0, "Siril's folder is gone");
     }
 
     /// Crop: a drag inside moves the photo behind the frame; a corner is caught from just

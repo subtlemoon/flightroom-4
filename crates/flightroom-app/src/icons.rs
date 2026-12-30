@@ -281,6 +281,9 @@ pub fn svg(name: &str) -> Option<&'static str> {
         "crop" => {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14" /><path d="M2 6h14a2 2 0 0 1 2 2v14" /></svg>"##
         }
+        "astro" => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="13" r="3.6" /><path d="M6.6 16.6C3.9 19 2.6 20.8 3.2 21.4c1 1 6-2.6 11.100-7.700S21.700 3.600 20.700 2.600c-.6-.6-2.500.8-5 3.100" transform="translate(-1 1)" /><path d="M5 4v3M3.500 5.500h3M19 16v3M17.500 17.500h3" /></svg>"##
+        }
         _ => return None,
     })
 }

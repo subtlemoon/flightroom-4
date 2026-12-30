@@ -5,7 +5,7 @@
 use crate::siril::{News, Siril};
 use crate::{Cancel, STOPPED};
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
+use std::collections::hash_map::{DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -105,12 +105,17 @@ impl Steps {
         let mut v = Vec::new();
         let mut add = |name, cmds: Vec<String>, slow, may_fail| v.push(Step { name, cmds, slow, may_fail });
         if self.bg {
+            // The smooth model leaves out what's far brighter than the rest, so a strong gradient
+            // has to go first: or the bright corner stays, and it bites into the nebula.
             let model = if self.bg_rbf {
-                format!("subsky -rbf -samples={} -tolerance={} -smooth={}", self.bg_samples, num(self.bg_tolerance), num(self.bg_smooth))
+                vec![
+                    format!("subsky 1 -samples={} -tolerance={}", self.bg_samples, num(self.bg_tolerance)),
+                    format!("subsky -rbf -samples={} -tolerance={} -smooth={}", self.bg_samples, num(self.bg_tolerance), num(self.bg_smooth)),
+                ]
             } else {
-                format!("subsky {} -samples={} -tolerance={}", self.bg_degree, self.bg_samples, num(self.bg_tolerance))
+                vec![format!("subsky {} -samples={} -tolerance={}", self.bg_degree, self.bg_samples, num(self.bg_tolerance))]
             };
-            add("Taking off the background", vec![model], false, false);
+            add("Taking off the background", model, false, false);
         }
         if self.found() {
             let mut p = format!("platesolve {},{} -noflip", num(self.ra), num(self.dec));
@@ -175,11 +180,50 @@ pub struct Chain {
     kept: Vec<String>,
     /// Steps that couldn't be done, and why (not tried again until something before them changes).
     pub failed: Vec<(String, &'static str, String)>,
+    /// The auto stretch found for each result: its commands.
+    tones: HashMap<String, Vec<String>>,
+    /// Auto stretch as another size found it, so both look the same (noise
+    /// is finer in a small picture, which would make its own a little different).
+    pub tone: Option<Vec<String>>,
+    /// How many times smaller than the photo this picture is: its pixels cover that much more sky.
+    pub shrink: f64,
 }
 
 impl Chain {
     pub fn new(base: &str, all: bool) -> Chain {
-        Chain { base: base.into(), all, kept: Vec::new(), failed: Vec::new() }
+        Chain { base: base.into(), all, kept: Vec::new(), failed: Vec::new(), tones: HashMap::new(), tone: None, shrink: 1.0 }
+    }
+
+    /// The auto stretch the last picture made with these steps got.
+    pub fn found_tone(&self, steps: &Steps) -> Option<Vec<String>> {
+        let mut key = self.base.clone();
+        let mut found = None;
+        for st in self.list(steps) {
+            let k = self.key(&key, &st);
+            if self.failed.iter().any(|f| f.0 == k) {
+                continue;
+            }
+            if let Some(t) = self.tones.get(&k) {
+                found = Some(t.clone());
+            }
+            key = k;
+        }
+        found
+    }
+
+    fn list(&self, steps: &Steps) -> Vec<Step> {
+        let mut l = Steps { pixel: steps.pixel * self.shrink, ..steps.clone() }.list();
+        if let Some(t) = &self.tone {
+            l.iter_mut().filter(|s| is_auto(s)).for_each(|s| s.cmds.clone_from(t));
+        }
+        l
+    }
+
+    /// Each step's result is named after everything that went into it.
+    fn key(&self, before: &str, st: &Step) -> String {
+        let mut h = DefaultHasher::new();
+        (before, &st.cmds).hash(&mut h);
+        format!("{}_{:016x}", self.base, h.finish())
     }
 
     /// Runs the steps; answers the file with the result, and the ones left out: (step, why).
@@ -187,14 +231,9 @@ impl Chain {
         loop {
             let mut key = self.base.clone();
             let mut left_out = Vec::new();
-            // Each step's result is named after everything that went into it.
             let mut todo: Vec<(Step, String)> = Vec::new();
-            for st in steps.list() {
-                let k = {
-                    let mut h = DefaultHasher::new();
-                    (&key, &st.cmds).hash(&mut h);
-                    format!("{}_{:016x}", self.base, h.finish())
-                };
+            for st in self.list(steps) {
+                let k = self.key(&key, &st);
                 if let Some(f) = self.failed.iter().find(|f| f.0 == k) {
                     left_out.push((f.1, f.2.clone()));
                     continue;
@@ -234,8 +273,14 @@ impl Chain {
                 }
                 at(st.name, 0.0);
                 match s.run(&c, cancel, &mut |n| if let News::Part(p) = n { at(st.name, p) }) {
-                    Ok(_) => {
+                    Ok(said) => {
                         loaded = true;
+                        if is_auto(st) {
+                            let t: Vec<String> = said.iter().filter_map(|l| mtf(l)).collect();
+                            if t.len() == 3 {
+                                self.tones.insert(k.clone(), t);
+                            }
+                        }
                         if keep {
                             self.kept.push(k.clone());
                         }
@@ -257,6 +302,16 @@ impl Chain {
             }
         }
     }
+}
+
+fn is_auto(s: &Step) -> bool {
+    s.cmds.first().is_some_and(|c| c.starts_with("autostretch"))
+}
+
+/// What autostretch said it did to a color, as the command that does it again.
+fn mtf(said: &str) -> Option<String> {
+    let (c, v) = said.strip_prefix("Applying MTF to channel ")?.split_once(" with values ")?;
+    Some(format!("mtf {} {}", v.replace(',', ""), ["R", "G", "B"].get(c.parse::<usize>().ok()?)?))
 }
 
 /// A place in the sky from the lists Siril comes with (Messier, NGC, IC, Sharpless).
@@ -328,7 +383,7 @@ mod tests {
         assert_eq!((num(-2.8), num(30.0), num(0.0), num(-0.0), num(1e-9)), ("-2.8".into(), "30".into(), "0".into(), "0".into(), "0".into()));
         let c = |s: &Steps| s.list().iter().flat_map(|s| s.cmds.clone()).collect::<Vec<_>>().join("; ");
         assert_eq!(c(&Steps::default()), "autostretch -2.8 0.2");
-        assert_eq!(c(&Steps::default().auto()), "subsky -rbf -samples=20 -tolerance=1 -smooth=0.5; denoise -mod=0.5; rmgreen; autostretch -2.8 0.2; satu 0.3 1");
+        assert_eq!(c(&Steps::default().auto()), "subsky 1 -samples=20 -tolerance=1; subsky -rbf -samples=20 -tolerance=1 -smooth=0.5; denoise -mod=0.5; rmgreen; autostretch -2.8 0.2; satu 0.3 1");
         // Without a target there's nowhere to look, so nothing changes.
         let s = Steps { stars: true, ..Steps::default() };
         assert_eq!(c(&s), "autostretch -2.8 0.2");
@@ -336,6 +391,12 @@ mod tests {
         assert_eq!(c(&s), "platesolve 83.81817,-5.390222 -noflip -focal=200; pcc; autostretch -linked -2.8 0.2");
         let s = Steps { stretch: "ghs".into(), lp: 0.5, ..Steps::default() };
         assert_eq!(c(&s), "ght -D=3 -B=3 -LP=0.01 -SP=0.01 -HP=0.9 -human");
+    }
+
+    #[test]
+    fn repeats_a_stretch() {
+        assert_eq!(mtf("Applying MTF to channel 1 with values 0.013977, 0.003437, 1.000000").as_deref(), Some("mtf 0.013977 0.003437 1.000000 G"));
+        assert_eq!(mtf("Computing unlinked auto-stretch"), None);
     }
 
     #[test]
@@ -348,6 +409,83 @@ mod tests {
         assert_eq!(ids("orion"), ["M42"]);
         assert_eq!(ids("ngc1976"), ["M42"]);
         assert_eq!(ids("america"), ["NGC7000"]);
+    }
+
+    /// Finds a picture made from a real star list in the sky and gives the stars their
+    /// colors back. FR4_STARS=<csv of ra,dec,g,bp,rp around M42>, and the internet.
+    #[test]
+    #[ignore]
+    fn colors_from_the_stars() {
+        let Ok(csv) = std::env::var("FR4_STARS") else { return };
+        let mut s = crate::siril::for_tests().expect("FR4_SIRIL");
+        let go = Cancel::default();
+        let (w, h, focal, pixel) = (3600usize, 2400usize, 400.0f64, 5.94f64);
+        let (ra0, dec0) = (83.81817f64.to_radians(), (-5.390222f64).to_radians());
+        // A strong cast, as a camera and a city sky give.
+        let cast = [0.55f64, 1.0, 0.7];
+        let mut px = vec![0f32; w * h * 3];
+        for (i, v) in px.iter_mut().enumerate() {
+            let r = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            *v = 0.01 + ((r ^ (r >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 40) as f32 / (1u64 << 24) as f32 * 0.002;
+        }
+        let mut suns = Vec::new();
+        for l in std::fs::read_to_string(csv).unwrap().lines().skip(1) {
+            let v: Vec<f64> = l.split(',').filter_map(|x| x.parse().ok()).collect();
+            let [ra, dec, g, bp, rp] = v[..] else { continue };
+            let (ra, dec) = (ra.to_radians(), dec.to_radians());
+            let c = dec0.sin() * dec.sin() + dec0.cos() * dec.cos() * (ra - ra0).cos();
+            let xi = dec.cos() * (ra - ra0).sin() / c;
+            let eta = (dec0.cos() * dec.sin() - dec0.sin() * dec.cos() * (ra - ra0).cos()) / c;
+            let k = focal * 1000.0 / pixel;
+            // North up, east left.
+            let (x, y) = (w as f64 / 2.0 - xi * k, h as f64 / 2.0 - eta * k);
+            if !(8.0..w as f64 - 8.0).contains(&x) || !(8.0..h as f64 - 8.0).contains(&y) {
+                continue;
+            }
+            for (ch, m) in [rp, g, bp].into_iter().enumerate() {
+                let peak = 0.5 * 10f64.powf(-0.4 * (m - 9.0)) * cast[ch];
+                for py in y as usize - 7..y as usize + 8 {
+                    for qx in x as usize - 7..x as usize + 8 {
+                        let d = (qx as f64 - x).powi(2) + (py as f64 - y).powi(2);
+                        px[(py * w + qx) * 3 + ch] += (peak * (-d / 4.5).exp()) as f32;
+                    }
+                }
+            }
+            if g > 9.5 && g < 11.5 && (0.72..0.92).contains(&(bp - rp)) {
+                suns.push((x, y));
+            }
+        }
+        crate::fits::write_rgb(&s.dir.join("f.fit"), w, h, |y, l| l.iter_mut().zip(&px[y * w * 3..]).for_each(|(a, b)| *a = b.min(1.0))).unwrap();
+        s.run(&["load f".into(), "resample -maxdim=1800 -interp=area".into(), "save p".into()], &go, &mut |_| {}).unwrap();
+        assert!(suns.len() > 2, "{} stars like the Sun", suns.len());
+        let st = Steps { stars: true, target: "M42".into(), ra: 83.81817, dec: -5.390222, focal, pixel, stretch: "none".into(), ..Default::default() };
+        for (base, shrink) in [("p", 2.0f64), ("f", 1.0)] {
+            let mut c = Chain::new(base, true);
+            c.shrink = shrink;
+            let t = std::time::Instant::now();
+            let (f, out) = c.run(&mut s, &st, &go, &mut |_, _| {}).unwrap();
+            assert!(out.is_empty(), "{base}: {out:?}");
+            let of = |f: &std::path::Path| {
+                let (w, h, px) = crate::fits::read_rgb(f).unwrap();
+                let at = |x: usize, y: usize, c: usize| half::f16::from_bits(px[(y * w + x) * 3 + c]).to_f32() as f64;
+                let mut sky = [0.0; 3];
+                for c in 0..3 {
+                    let mut v: Vec<f32> = (0..w * h).step_by(97).map(|i| at(i % w, i / w, c) as f32).collect();
+                    sky[c] = crate::maths::median(&mut v) as f64;
+                }
+                let mut r: [Vec<f32>; 2] = Default::default();
+                for (x, y) in &suns {
+                    let (x, y) = ((x / shrink) as usize, (y / shrink) as usize);
+                    let sum: Vec<f64> = (0..3).map(|c| (y - 3..=y + 3).flat_map(|j| (x - 3..=x + 3).map(move |i| (i, j))).filter(|p| p.0 < w && p.1 < h).map(|(i, j)| at(i, j, c) - sky[c]).sum()).collect();
+                    r[0].push((sum[0] / sum[1]) as f32);
+                    r[1].push((sum[2] / sum[1]) as f32);
+                }
+                r.map(|mut v| crate::maths::median(&mut v))
+            };
+            let (a, b) = (of(&s.dir.join(format!("{base}.fit"))), of(&f));
+            eprintln!("{base}: red and blue against green {a:?} -> {b:?}, {} stars like the Sun, {:?}", suns.len(), t.elapsed());
+            assert!(b[0] > a[0] * 1.3 && b[1] > a[1] * 1.1, "the cast is still there");
+        }
     }
 
     #[test]
@@ -374,6 +512,16 @@ mod tests {
         c.run(&mut s, &Steps { sky: 0.1, ..st.clone() }, &go, &mut |n, _| ran.push(n)).unwrap();
         ran.dedup();
         assert_eq!(ran, ["Stretching"]);
+        // The same stretch again, as commands.
+        let t = c.found_tone(&st).unwrap();
+        assert!(t.len() == 3 && t[2].starts_with("mtf ") && t[2].ends_with(" B"), "{t:?}");
+        let (a, _) = c.run(&mut s, &st, &go, &mut |_, _| {}).unwrap();
+        let mut d = Chain::new("p", false);
+        d.tone = Some(t);
+        let (b, _) = d.run(&mut s, &st, &go, &mut |_, _| {}).unwrap();
+        assert_ne!(a, b);
+        let (a, b) = (crate::fits::read_rgb(&a).unwrap().2, crate::fits::read_rgb(&b).unwrap().2);
+        assert!(a.iter().zip(&b).all(|(a, b)| (half::f16::from_bits(*a).to_f32() - half::f16::from_bits(*b).to_f32()).abs() < 0.004));
         // No stars to sharpen by: left out, with the reason, and the rest is there.
         let (f, out) = c.run(&mut s, &Steps { sharpen: 5, ..st }, &go, &mut |_, _| {}).unwrap();
         eprintln!("{out:?}");

@@ -729,7 +729,8 @@ pub fn modal_foot<R>(ui: &mut Ui, foot: impl FnOnce(&mut Ui) -> R) -> R {
         .inner_margin(egui::Margin::symmetric(20, 12))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), foot).inner
+            // One button high: all the height left would keep a window from ever getting smaller.
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 36.0), egui::Layout::right_to_left(egui::Align::Center), foot).inner
         })
         .inner
 }
@@ -743,6 +744,9 @@ pub fn input_h(ui: &mut Ui, text: &mut String, hint: &str, width: f32, h: f32) -
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), Sense::hover());
     let bg = ui.painter().add(egui::Shape::Noop);
     let inner = rect.shrink2(egui::vec2(10.0, 0.0));
+    // The theme's least height would push the text of a small box down.
+    let least = ui.spacing().interact_size.y;
+    ui.spacing_mut().interact_size.y = least.min(h);
     let resp = ui.put(
         inner,
         egui::TextEdit::singleline(text)
@@ -751,6 +755,7 @@ pub fn input_h(ui: &mut Ui, text: &mut String, hint: &str, width: f32, h: f32) -
             .vertical_align(egui::Align::Center)
             .desired_width(inner.width()),
     );
+    ui.spacing_mut().interact_size.y = least;
     let border = if resp.has_focus() { white(140) } else if resp.hovered() { white(56) } else { LINE2 };
     ui.painter().set(bg, egui::epaint::RectShape::new(rect, CornerRadius::same(R2), BG2, Stroke::new(1.0, border), egui::StrokeKind::Inside));
     resp

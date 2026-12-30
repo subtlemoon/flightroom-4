@@ -1773,6 +1773,7 @@ dependencies = [
  "egui_kittest",
  "flate2",
  "flightroom-ai",
+ "flightroom-astro",
  "flightroom-core",
  "flightroom-engine",
  "hex",

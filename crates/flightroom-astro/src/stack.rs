@@ -333,7 +333,7 @@ mod tests {
     #[test]
     #[ignore]
     fn stacks_with_siril() {
-        let sky = PathBuf::from(std::env::var("FR4_SKY").unwrap());
+        let Ok(sky) = std::env::var("FR4_SKY").map(PathBuf::from) else { return };
         let list = |d: &str| {
             let mut v: Vec<PathBuf> = std::fs::read_dir(sky.join(d)).unwrap().map(|e| e.unwrap().path()).collect();
             v.sort();

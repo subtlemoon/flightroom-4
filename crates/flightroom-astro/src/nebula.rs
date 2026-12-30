@@ -784,7 +784,7 @@ mod tests {
     #[ignore]
     fn pictures() {
         use crate::steps::{Chain, Steps};
-        let out = std::path::PathBuf::from(std::env::var("FR4_OUT").unwrap());
+        let Ok(out) = std::env::var("FR4_OUT").map(std::path::PathBuf::from) else { return };
         let mut s = crate::siril::for_tests().unwrap();
         std::fs::copy(std::env::var("FR4_STACK").unwrap(), s.dir.join("f.fit")).unwrap();
         let go = crate::Cancel::default();
