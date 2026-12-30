@@ -1663,6 +1663,107 @@ mod shots {
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
+    /// A photo that's still downloading (OneDrive) doesn't hold up the others. Its download is
+    /// played by a library that makes opening a file wait while "<file>.online-only" exists:
+    /// LD_PRELOAD=hold.so FR4_HOME=<empty> FR4_SHOOT=<A and E* online only> FR4_SHOTS=<out>
+    #[test]
+    #[ignore]
+    fn cloud_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        {
+            let app = h.state_mut();
+            app.switch(Tab::Cull);
+            app.cull.open(&mut app.sh, &shoot, None);
+        }
+        settle(&mut h);
+        save(&mut h, "cloud-cull");
+        h.key_press(egui::Key::D);
+        brief(&mut h);
+        assert!(!h.state().develop.has_open(), "the first photo is still online");
+        save(&mut h, "cloud-waiting");
+        for want in ["B_", "C_", "D_"] {
+            h.key_press(egui::Key::ArrowRight);
+            let t = std::time::Instant::now();
+            loop {
+                h.step();
+                let d = &h.state().develop;
+                if d.has_open() && d.current_id().is_some_and(|i| i.contains(want)) {
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(20), "{want} never opened");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            eprintln!("{want} opened after {:?}", t.elapsed());
+        }
+        settle(&mut h);
+        save(&mut h, "cloud-other");
+        // The downloads finish: the first photo opens and the thumbnails come.
+        for e in std::fs::read_dir(&shoot).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "online-only")) {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+        for _ in 0..3 {
+            h.key_press(egui::Key::ArrowLeft);
+            h.step();
+        }
+        settle(&mut h);
+        settle(&mut h);
+        assert!(h.state().develop.has_open());
+        save(&mut h, "cloud-after");
+    }
+
+    /// Crop: a drag inside moves the photo behind the frame; a corner is caught from just
+    /// outside it and held past the photo's edge.
+    #[test]
+    #[ignore]
+    fn crop_shots() {
+        let shoot = std::env::var("FR4_SHOOT").unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        {
+            let app = h.state_mut();
+            app.switch(Tab::Cull);
+            app.cull.open(&mut app.sh, &shoot, None);
+        }
+        settle(&mut h);
+        h.key_press(egui::Key::D);
+        settle(&mut h);
+        h.key_press(egui::Key::R);
+        brief(&mut h);
+        let mut slow = Duration::ZERO;
+        let mut drag = |h: &mut egui_kittest::Harness<'_, App>, from: egui::Pos2, by: egui::Vec2, name: &str| {
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            h.event(egui::Event::PointerMoved(from));
+            h.step();
+            h.event(button(from, true));
+            h.step();
+            for i in 1..=30 {
+                h.event(egui::Event::PointerMoved(from + by * (i as f32 / 30.0)));
+                let t = std::time::Instant::now();
+                h.step();
+                slow = slow.max(t.elapsed());
+            }
+            save(h, &format!("{name}-held"));
+            h.event(button(from + by, false));
+            brief(h);
+            save(h, name);
+        };
+        let crop = |h: &egui_kittest::Harness<'_, App>| h.state().develop.test_crop();
+        save(&mut h, "crop-start");
+        let bx = h.state().develop.crop_box.unwrap();
+        drag(&mut h, bx.left_top() + egui::vec2(-9.0, -7.0), egui::vec2(260.0, 190.0), "crop-corner");
+        let (a, at) = (crop(&h), h.state().develop.crop_box.unwrap());
+        drag(&mut h, at.center(), egui::vec2(120.0, 70.0), "crop-move");
+        let (b, now) = (crop(&h), h.state().develop.crop_box.unwrap());
+        assert!((now.center() - at.center()).length() < 1.5, "the frame stayed: {at:?} {now:?}");
+        assert!(b.left < a.left - 0.02 && b.top < a.top - 0.02, "the crop went the other way: {a:?} {b:?}");
+        // Far past the photo's right edge, and a little down.
+        drag(&mut h, now.right_bottom() + egui::vec2(8.0, 8.0), egui::vec2(700.0, 60.0), "crop-past-edge");
+        let c = crop(&h);
+        assert!(c.right > b.right && c.bottom > b.bottom && c.right <= 1.0001 && c.bottom <= 1.0001, "{c:?}");
+        eprintln!("slowest frame while dragging {slow:?}\n{a:?}\n{b:?}\n{c:?}");
+    }
+
+
     /// The main pages at 3.x's rig size, to set beside 3.x's (FR4_HOME FR4_SHOOT = a folder of photos, FR4_SHOTS).
     /// FR4_ONLY=develop,cull... takes only those.
     #[test]

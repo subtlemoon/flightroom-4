@@ -46,6 +46,14 @@ impl Limiter {
     }
 }
 
+/// The threads folders and photo files are read on. Kept apart from rayon's own, which develop
+/// photos: a file that's still downloading (OneDrive) makes its reader wait, and must not
+/// stop another photo from opening.
+pub fn file_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(8).thread_name(|i| format!("files-{i}")).build().expect("file threads"))
+}
+
 #[derive(Clone)]
 struct Cached {
     key: String,
@@ -125,6 +133,8 @@ fn file_key(p: &Path) -> std::io::Result<String> {
 pub struct Photos {
     info: Mutex<InfoCache>,
     io: Limiter,
+    /// Files that download first wait here, not in the way of the ones on this computer.
+    cloud_io: Limiter,
     decode: Limiter,
     writes: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     thumbs: PathBuf,
@@ -135,6 +145,7 @@ impl Photos {
         Photos {
             info: Mutex::new(InfoCache::new(INFO_CACHE_MAX)),
             io: Limiter::new(6),
+            cloud_io: Limiter::new(6),
             decode: Limiter::new((std::thread::available_parallelism().map_or(4, |n| n.get()) / 2).clamp(2, 4)),
             writes: Mutex::new(HashMap::new()),
             thumbs,
@@ -149,7 +160,16 @@ impl Photos {
             }
         }
         let ext = lib::ext_of(&p.to_string_lossy());
-        let info = self.io.run(|| lib::FileSource::open(p).map(|f| lib::read_photo_info(&f, &ext)))?;
+        let io = if crate::catalog::cloud_only(p) { &self.cloud_io } else { &self.io };
+        let info = io.run(|| {
+            let f = lib::FileSource::open(p)?;
+            let info = lib::read_photo_info(&f, &ext);
+            // Not kept: half of a file looks like a photo without a preview, for as long as it's remembered.
+            if f.short() {
+                return Err(std::io::Error::other("the file couldn't be read in full"));
+            }
+            Ok(info)
+        })?;
         self.info.lock().unwrap().insert(p.to_path_buf(), Cached { key: key.clone(), info: info.clone() });
         Ok((key, info))
     }
@@ -209,7 +229,10 @@ impl Photos {
                 return Ok(b);
             }
             let ext = lib::ext_of(&p.to_string_lossy());
-            let pic = self.decode.run(|| fs::read(p).map_err(|e| e.to_string()).and_then(|b| crate::formats::decode(&b, &ext)))?;
+            let pic = {
+                let b = fs::read(p).map_err(|e| e.to_string())?;
+                self.decode.run(|| crate::formats::decode(&b, &ext))?
+            };
             let jpg = crate::formats::to_jpeg(&crate::formats::shrink(&pic, CONVERTED_EDGE), 92)?;
             let thumb = crate::formats::to_jpeg(&crate::formats::shrink(&pic, 640), 85)?;
             drop(pic);
@@ -408,6 +431,16 @@ pub fn read_sidecar(sidecar: &Path) -> Result<Option<String>, String> {
     Ok(read_sidecar_as(sidecar)?.map(|(text, _)| text))
 }
 
+/// A sidecar's text for opening its photo. One that can't be understood counts as none, as
+/// always; one that's still online only and won't download is an error, or the photo would
+/// open without its edits and the next save would replace them.
+pub fn open_sidecar(sidecar: &Path) -> Result<Option<String>, String> {
+    match read_sidecar(sidecar) {
+        Err(e) if crate::catalog::cloud_only(sidecar) => Err(e),
+        r => Ok(r.ok().flatten()),
+    }
+}
+
 fn read_sidecar_as(sidecar: &Path) -> Result<Option<(String, lib::XmpEncoding)>, String> {
     let name = sidecar.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     match fs::read(sidecar) {
@@ -542,7 +575,7 @@ pub fn scan_photos(root: &Path, subfolders: bool) -> Result<Vec<Photo>, String> 
             list.sort();
         }
         let groups = lib::group_photos(&names);
-        let found: Vec<Vec<Photo>> = groups
+        let found: Vec<Vec<Photo>> = file_pool().install(|| groups
             .par_iter()
             .map(|g| {
                 let text = g.sidecar.as_deref().and_then(sidecar);
@@ -573,7 +606,7 @@ pub fn scan_photos(root: &Path, subfolders: bool) -> Result<Vec<Photo>, String> 
                 }
                 out
             })
-            .collect();
+            .collect());
         out.extend(found.into_iter().flatten());
     }
     Ok(out)

@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 pub const THUMB_EDGE: usize = 360;
 /// The biggest texture side used (every graphics card takes 4096; 45 MP previews are split).
 const TILE: usize = 4096;
+/// How long until a file that couldn't be read is tried again.
+const AGAIN: Duration = Duration::from_secs(5);
 const THUMBS_KEPT: usize = 500;
 /// Screen-sized previews kept: the photo on screen and the ones decoded ahead.
 const FIT_BUDGET: usize = 160 * 1024 * 1024;
@@ -61,6 +63,8 @@ impl Tex {
 enum Out {
     Made(Decoded),
     Failed,
+    /// The file couldn't be read just now (still downloading, or its drive went away): tried again after a while.
+    Later,
     /// Scrolled past before its turn came: made when asked for again.
     Skipped,
 }
@@ -76,6 +80,7 @@ pub struct Images {
     rx: Receiver<(Key, Out)>,
     pending: HashSet<Key>,
     failed: HashSet<Key>,
+    later: HashMap<Key, Instant>,
     /// When each pending picture was last asked for: one nobody has asked for in a while isn't decoded.
     wanted: Arc<Mutex<HashMap<Key, Instant>>>,
     tex: HashMap<Key, Tex>,
@@ -87,6 +92,8 @@ pub struct Images {
     small: rayon::ThreadPool,
     big: rayon::ThreadPool,
     full: rayon::ThreadPool,
+    /// For files that must download before they can be read (OneDrive): they'd hold up the others.
+    cloud: rayon::ThreadPool,
 }
 
 fn pool(n: usize, name: &'static str) -> rayon::ThreadPool {
@@ -103,6 +110,7 @@ impl Images {
             rx,
             pending: HashSet::new(),
             failed: HashSet::new(),
+            later: HashMap::new(),
             wanted: Arc::new(Mutex::new(HashMap::new())),
             tex: HashMap::new(),
             tick: 0,
@@ -111,6 +119,7 @@ impl Images {
             small: pool((cores / 2).clamp(2, 4), "thumbs"),
             big: pool(2, "previews"),
             full: pool(1, "full"),
+            cloud: pool(4, "downloads"),
         }
     }
 
@@ -137,6 +146,10 @@ impl Images {
                 }
                 Out::Failed => {
                     self.failed.insert(key);
+                }
+                Out::Later => {
+                    self.later.insert(key, Instant::now());
+                    ctx.request_repaint_after(AGAIN);
                 }
                 Out::Skipped => {}
             }
@@ -190,12 +203,22 @@ impl Images {
         if self.failed.contains(&key) {
             return;
         }
+        if let Some(t) = self.later.get(&key) {
+            if let Some(left) = AGAIN.checked_sub(t.elapsed()) {
+                ctx.request_repaint_after(left);
+                return;
+            }
+            self.later.remove(&key);
+        }
         self.wanted.lock().unwrap().insert(key.clone(), Instant::now());
         if !self.pending.insert(key.clone()) {
             return;
         }
         let (photos, tx, ctx, wanted, sidecars) = (self.photos.clone(), self.tx.clone(), ctx.clone(), self.wanted.clone(), self.sidecars.clone());
         let kind = key.kind;
+        let file = PathBuf::from(photo_file(&key.id));
+        // Developed thumbnails are read from this computer's own cache.
+        let cloud = kind != Kind::Developed && flightroom_core::catalog::cloud_only(&file);
         let job = move || {
             let stale = wanted.lock().unwrap().get(&key).is_none_or(|t| t.elapsed() > Duration::from_millis(1500));
             let out = if stale && matches!(key.kind, Kind::Thumb | Kind::Developed) {
@@ -204,12 +227,17 @@ impl Images {
                 let side = sidecars.lock().unwrap().get(&key.id).cloned();
                 side.and_then(|s| developed(&photos, &key.id, &s)).map_or(Out::Failed, Out::Made)
             } else {
-                make(&photos, &key).map_or(Out::Failed, Out::Made)
+                match make(&photos, &key) {
+                    Some(d) => Out::Made(d),
+                    None if cloud || (file.exists() && photos.info(&file).is_err()) => Out::Later,
+                    None => Out::Failed,
+                }
             };
             let _ = tx.send((key, out));
             ctx.request_repaint();
         };
         match kind {
+            _ if cloud => self.cloud.spawn(job),
             Kind::Thumb | Kind::Developed => self.small.spawn(job),
             Kind::Fit(_) => self.big.spawn(job),
             Kind::Full => self.full.spawn(job),
@@ -218,6 +246,7 @@ impl Images {
 
     /// Forgets that pictures failed (after a reload: the files may be there now).
     pub fn retry(&mut self) {
+        self.later.clear();
         self.failed.clear();
     }
 
@@ -225,6 +254,7 @@ impl Images {
     pub fn forget(&mut self, id: &str) {
         self.tex.retain(|k, _| k.id != id);
         self.failed.retain(|k| k.id != id);
+        self.later.retain(|k, _| k.id != id);
     }
 
     pub fn release_full(&mut self, id: &str) {
@@ -265,6 +295,7 @@ impl Images {
     /// Frees everything (leaving a folder).
     pub fn clear(&mut self) {
         self.tex.clear();
+        self.later.clear();
         self.failed.clear();
     }
 

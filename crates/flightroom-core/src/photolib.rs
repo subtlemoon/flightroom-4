@@ -57,14 +57,23 @@ pub struct FileSource {
     file: std::fs::File,
     size: u64,
     head: Vec<u8>,
+    /// A read came back short: the file couldn't be read in full (its download failed, a drive went away).
+    short: std::sync::atomic::AtomicBool,
 }
 
 impl FileSource {
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
         let file = std::fs::File::open(path)?;
         let size = file.metadata()?.len();
-        let head = read_at(&file, 0, HEADER_BYTES.min(usize::try_from(size).unwrap_or(usize::MAX)));
-        Ok(FileSource { file, size, head })
+        let want = HEADER_BYTES.min(usize::try_from(size).unwrap_or(usize::MAX));
+        let head = read_at(&file, 0, want);
+        let short = (head.len() < want).into();
+        Ok(FileSource { file, size, head, short })
+    }
+
+    /// Whether some of the file couldn't be read, so what was found in it can't be relied on.
+    pub fn short(&self) -> bool {
+        self.short.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -76,7 +85,12 @@ impl Source for FileSource {
         }
         // Lengths come from the file's own metadata: never reserve past its end.
         let left = usize::try_from(self.size.saturating_sub(offset)).unwrap_or(usize::MAX);
-        read_at(&self.file, offset, length.min(left))
+        let want = length.min(left);
+        let b = read_at(&self.file, offset, want);
+        if b.len() < want {
+            self.short.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        b
     }
     fn size(&self) -> Option<u64> {
         Some(self.size)

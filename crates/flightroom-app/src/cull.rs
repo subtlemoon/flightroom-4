@@ -313,10 +313,19 @@ impl Cull {
         let ids: Vec<String> = self.photos.iter().map(|p| p.id.clone()).collect();
         let photos = sh.photos.clone();
         std::thread::spawn(move || {
-            for chunk in ids.chunks(48) {
+            // Files that must download first (OneDrive) come last and one at a time, so
+            // the photo being looked at gets the connection.
+            let (cloud, here): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| flightroom_core::catalog::cloud_only(Path::new(library::photo_file(id))));
+            let read = |id: &String| photos.info(Path::new(library::photo_file(id))).ok().map(|(_, i)| (id.clone(), i));
+            for chunk in here.chunks(48) {
                 use rayon::prelude::*;
-                let batch: Vec<(String, PhotoInfo)> = chunk.par_iter().filter_map(|id| photos.info(Path::new(library::photo_file(id))).ok().map(|(_, i)| (id.clone(), i))).collect();
+                let batch: Vec<(String, PhotoInfo)> = library::file_pool().install(|| chunk.par_iter().filter_map(read).collect());
                 if tx.send(batch).is_err() {
+                    return;
+                }
+            }
+            for id in &cloud {
+                if tx.send(read(id).into_iter().collect()).is_err() {
                     return;
                 }
             }
@@ -1134,7 +1143,13 @@ impl Cull {
         });
         let Some(size) = size else {
             let failed = sh.images.failed(&p.id, Kind::Fit(edge));
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, if failed { "This file has no preview to show" } else { "" }, FontId::proportional(14.0), MUTED);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, if failed {
+                "This file has no preview to show"
+            } else if flightroom_core::catalog::cloud_only(Path::new(library::photo_file(&p.id))) {
+                "Downloading this photo…"
+            } else {
+                ""
+            }, FontId::proportional(14.0), MUTED);
             self.overlay(ui, sh, &p, rect);
             return;
         };
