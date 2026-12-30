@@ -11,6 +11,11 @@ use std::hash::{Hash, Hasher};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Steps {
+    /// Taken off each side first (crop), percent.
+    pub trim: f64,
+    /// Lines from the camera's electronics taken off (fixbanding), 0..100; up and down instead of across.
+    pub banding: f64,
+    pub banding_vert: bool,
     /// Background extraction (subsky): light pollution and gradients taken off.
     pub bg: bool,
     /// The smooth model (RBF), else a polynomial of `degree`.
@@ -34,11 +39,15 @@ pub struct Steps {
     pub sharpen: u32,
     /// Noise reduction (denoise), 0..100.
     pub denoise: f64,
-    /// "auto" (autostretch) | "asinh" | "ghs" (ght) | "none".
+    /// "auto" (autostretch) | "levels" (mtf) | "asinh" | "ghs" (ght) | "none".
     pub stretch: String,
     /// Auto: where black is (sigmas under the sky), and how bright the sky ends up.
     pub shadows: f64,
     pub sky: f64,
+    /// Levels: black, white, and how much what's between is lifted (0..100).
+    pub low: f64,
+    pub high: f64,
+    pub lift: f64,
     pub asinh: f64,
     pub asinh_black: f64,
     /// Generalised hyperbolic: strength D, intensity B, symmetry, shadow and highlight protection.
@@ -54,6 +63,9 @@ pub struct Steps {
 impl Default for Steps {
     fn default() -> Self {
         Steps {
+            trim: 0.0,
+            banding: 0.0,
+            banding_vert: false,
             bg: false,
             bg_rbf: true,
             bg_degree: 1,
@@ -72,6 +84,9 @@ impl Default for Steps {
             stretch: "auto".into(),
             shadows: -2.8,
             sky: 0.2,
+            low: 0.0,
+            high: 1.0,
+            lift: 60.0,
             asinh: 100.0,
             asinh_black: 0.0,
             d: 3.0,
@@ -104,6 +119,10 @@ impl Steps {
     pub fn list(&self) -> Vec<Step> {
         let mut v = Vec::new();
         let mut add = |name, cmds: Vec<String>, slow, may_fail| v.push(Step { name, cmds, slow, may_fail });
+        // Before the background: the lines would be measured with it.
+        if self.banding > 0.0 {
+            add("Removing banding", vec![format!("fixbanding {} 1{}", num(self.banding / 25.0), if self.banding_vert { " -vertical" } else { "" })], false, true);
+        }
         if self.bg {
             // The smooth model leaves out what's far brighter than the rest, so a strong gradient
             // has to go first: or the bright corner stays, and it bites into the nebula.
@@ -115,7 +134,7 @@ impl Steps {
             } else {
                 vec![format!("subsky {} -samples={} -tolerance={}", self.bg_degree, self.bg_samples, num(self.bg_tolerance))]
             };
-            add("Taking off the background", model, false, false);
+            add("Taking off the background", model, false, true);
         }
         if self.found() {
             let mut p = format!("platesolve {},{} -noflip", num(self.ra), num(self.dec));
@@ -141,6 +160,8 @@ impl Steps {
         match self.stretch.as_str() {
             // Each colour by itself evens the sky out; not once the stars have set the colours.
             "auto" => add("Stretching", vec![format!("autostretch {}{} {}", if self.found() { "-linked " } else { "" }, num(self.shadows), num(self.sky))], false, false),
+            // Each step of 33 is ten times brighter in the dark parts.
+            "levels" => add("Stretching", vec![format!("mtf {} {} {}", num(self.low.min(0.95)), num(0.5 * 10f64.powf(-self.lift / 33.0)), num(self.high.max(self.low + 0.01).min(1.0)))], false, false),
             "asinh" => add("Stretching", vec![format!("asinh -human {} {}", num(self.asinh), num(self.asinh_black))], false, false),
             "ghs" => add(
                 "Stretching",
@@ -187,11 +208,13 @@ pub struct Chain {
     pub tone: Option<Vec<String>>,
     /// How many times smaller than the photo this picture is: its pixels cover that much more sky.
     pub shrink: f64,
+    /// The picture's width and height, once known.
+    size: Option<(f64, f64)>,
 }
 
 impl Chain {
     pub fn new(base: &str, all: bool) -> Chain {
-        Chain { base: base.into(), all, kept: Vec::new(), failed: Vec::new(), tones: HashMap::new(), tone: None, shrink: 1.0 }
+        Chain { base: base.into(), all, kept: Vec::new(), failed: Vec::new(), tones: HashMap::new(), tone: None, shrink: 1.0, size: None }
     }
 
     /// The auto stretch the last picture made with these steps got.
@@ -213,6 +236,11 @@ impl Chain {
 
     fn list(&self, steps: &Steps) -> Vec<Step> {
         let mut l = Steps { pixel: steps.pixel * self.shrink, ..steps.clone() }.list();
+        if let (Some((w, h)), true) = (self.size, steps.trim > 0.0) {
+            let t = (steps.trim / 100.0).min(0.4);
+            let (x, y) = ((w * t).round(), (h * t).round());
+            l.insert(0, Step { name: "Trimming the edges", cmds: vec![format!("crop {x} {y} {} {}", w - 2.0 * x, h - 2.0 * y)], slow: false, may_fail: false });
+        }
         if let Some(t) = &self.tone {
             l.iter_mut().filter(|s| is_auto(s)).for_each(|s| s.cmds.clone_from(t));
         }
@@ -228,6 +256,10 @@ impl Chain {
 
     /// Runs the steps; answers the file with the result, and the ones left out: (step, why).
     pub fn run(&mut self, s: &mut Siril, steps: &Steps, cancel: &Cancel, at: &mut dyn FnMut(&'static str, f32)) -> Result<(std::path::PathBuf, Vec<(&'static str, String)>), String> {
+        if self.size.is_none() {
+            let hd = crate::fits::Header::read(&s.dir.join(format!("{}.fit", self.base)))?;
+            self.size = hd.num("NAXIS1").zip(hd.num("NAXIS2"));
+        }
         loop {
             let mut key = self.base.clone();
             let mut left_out = Vec::new();
@@ -389,6 +421,8 @@ mod tests {
         assert_eq!(c(&s), "autostretch -2.8 0.2");
         let s = Steps { target: "M42".into(), ra: 83.81817, dec: -5.390222, focal: 200.0, ..s };
         assert_eq!(c(&s), "platesolve 83.81817,-5.390222 -noflip -focal=200; pcc; autostretch -linked -2.8 0.2");
+        let s = Steps { stretch: "levels".into(), low: 0.01, lift: 33.0, banding: 25.0, banding_vert: true, ..Steps::default() };
+        assert_eq!(c(&s), "fixbanding 1 1 -vertical; mtf 0.01 0.05 1");
         let s = Steps { stretch: "ghs".into(), lp: 0.5, ..Steps::default() };
         assert_eq!(c(&s), "ght -D=3 -B=3 -LP=0.01 -SP=0.01 -HP=0.9 -human");
     }
@@ -512,6 +546,13 @@ mod tests {
         c.run(&mut s, &Steps { sky: 0.1, ..st.clone() }, &go, &mut |n, _| ran.push(n)).unwrap();
         ran.dedup();
         assert_eq!(ran, ["Stretching"]);
+        // Every other tool of Siril's is one it knows; trimmed evenly.
+        let more = Steps { trim: 10.0, banding: 25.0, stretch: "levels".into(), sat: 20.0, ..st.clone() };
+        for (k, m) in [("levels", &more), ("asinh", &Steps { banding_vert: true, ..more.clone() }), ("ghs", &more)] {
+            let (f, out) = c.run(&mut s, &Steps { stretch: k.into(), ..m.clone() }, &go, &mut |_, _| {}).unwrap();
+            assert!(out.is_empty(), "{k}: {out:?}");
+            assert_eq!(crate::fits::read_rgb(&f).unwrap().0, 480);
+        }
         // The same stretch again, as commands.
         let t = c.found_tone(&st).unwrap();
         assert!(t.len() == 3 && t[2].starts_with("mtf ") && t[2].ends_with(" B"), "{t:?}");

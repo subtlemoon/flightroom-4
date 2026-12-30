@@ -1825,6 +1825,14 @@ mod shots {
         h.state_mut().astro.test_stars();
         done(&mut h, 60);
         save(&mut h, "astro-6-panel");
+        h.state_mut().astro.test_window("guide", true);
+        h.state_mut().astro.test_tools();
+        h.state_mut().sh.cfg.astro_open = ["stretch", "finish"].map(String::from).to_vec();
+        done(&mut h, 60);
+        save(&mut h, "astro-6-guide");
+        h.state_mut().astro.test_window("guide", false);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        done(&mut h, 60);
         // Zoomed in: full size comes once the edits settle.
         h.key_press(egui::Key::Escape);
         brief(&mut h);
@@ -1889,11 +1897,9 @@ mod shots {
         h.state_mut().switch(Tab::Astro);
         brief(&mut h);
         save(&mut h, "astro-first");
-        let ctx = h.ctx.clone();
-        let app = h.state_mut();
-        app.astro.take(&ctx, &mut app.sh, vec!["/tmp/a.fit".into()]);
+        h.state_mut().astro.test_window("guide", true);
         brief(&mut h);
-        save(&mut h, "astro-first-photo");
+        save(&mut h, "astro-first-guide");
     }
 
     /// Crop: a drag inside moves the photo behind the frame; a corner is caught from just

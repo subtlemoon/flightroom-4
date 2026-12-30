@@ -41,6 +41,11 @@ pub struct Look {
     pub bright: f64,
     pub contrast: f64,
     pub black: f64,
+    /// Warmer or cooler, greener or pinker, -100..100.
+    pub warmth: f64,
+    pub tint: f64,
+    /// Curves through points 0..255: light, red, green, blue. Empty = straight.
+    pub curves: [Vec<[f64; 2]>; 4],
     pub strokes: Vec<Stroke>,
 }
 
@@ -64,6 +69,9 @@ impl Default for Look {
             bright: 0.0,
             contrast: 0.0,
             black: 0.0,
+            warmth: 0.0,
+            tint: 0.0,
+            curves: Default::default(),
             strokes: Vec::new(),
         }
     }
@@ -75,9 +83,22 @@ impl Look {
         Look { ha: 25.0, oiii: 25.0, blue: 20.0, dust: 10.0, color: 15.0, faint: 25.0, structure: 25.0, star_size: 20.0, ..self.clone() }
     }
 
+    /// The brush strokes stay where they are in the sky when `from` percent of each side
+    /// taken off becomes `to`.
+    pub fn retrim(&mut self, from: f64, to: f64) {
+        let (a, b) = ((from / 100.0) as f32, (to / 100.0) as f32);
+        let k = (1.0 - 2.0 * a) / (1.0 - 2.0 * b);
+        for s in &mut self.strokes {
+            s.r *= k;
+            for p in s.pts.iter_mut().flatten() {
+                *p = (a + *p * (1.0 - 2.0 * a) - b) / (1.0 - 2.0 * b);
+            }
+        }
+    }
+
     /// Nothing that needs the stars apart from the rest.
     fn plain(&self) -> bool {
-        let d = Look { bright: self.bright, contrast: self.contrast, black: self.black, palette_mix: self.palette_mix, ..Look::default() };
+        let d = Look { bright: self.bright, contrast: self.contrast, black: self.black, warmth: self.warmth, tint: self.tint, curves: self.curves.clone(), palette_mix: self.palette_mix, ..Look::default() };
         *self == d
     }
 }
@@ -105,7 +126,7 @@ pub enum Tool {
 }
 
 const TOOLS: usize = 6;
-/// The colours the brushes push towards (light, shown values).
+/// The kinds of glow, in full colour (light, shown values).
 pub const TINTS: [(Tool, [f32; 3]); 4] = [(Tool::Red, [1.0, 0.22, 0.30]), (Tool::Teal, [0.16, 0.86, 0.80]), (Tool::Blue, [0.28, 0.50, 1.0]), (Tool::Gold, [1.0, 0.66, 0.24])];
 
 const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -528,8 +549,8 @@ impl Rows<'_> {
         let k = |v: f64| (v / 100.0) as f32;
         let (faint, structure, core, color) = (k(l.faint), k(l.structure), k(l.core), k(l.color));
         // Kinds of glow: middle hue, half width, slider, the colour it's pushed to.
-        let kinds = [(355.0, 38.0, k(l.ha), TINTS[0].1), (178.0, 42.0, k(l.oiii), TINTS[1].1), (222.0, 38.0, k(l.blue), TINTS[2].1), (32.0, 30.0, k(l.dust), TINTS[3].1)];
-        let toned = kinds.iter().any(|x| x.2 != 0.0);
+        let kinds = [(355.0, 38.0, k(l.ha), TINTS[0]), (178.0, 42.0, k(l.oiii), TINTS[1]), (222.0, 38.0, k(l.blue), TINTS[2]), (32.0, 30.0, k(l.dust), TINTS[3])];
+        let toned = !paint.is_empty() || kinds.iter().any(|x| x.2 != 0.0);
         let at = y * w;
         for x in 0..w {
             let i = at + x;
@@ -563,7 +584,9 @@ impl Rows<'_> {
                 let q = [soft[0][x] - s.sky[0], soft[1][x] - s.sky[1], soft[2][x] - s.sky[2]];
                 let (h, d) = hue(q);
                 let sure = smoothstep(0.012, 0.06, d) * there;
-                for (mid, half, v, tint) in kinds {
+                for (mid, half, v, (tool, tint)) in kinds {
+                    // The color brushes strengthen what's there; they never put in a color that isn't.
+                    let v = v + 1.5 * brush(tool);
                     let m = band(h, mid, half) * sure;
                     if m > 0.0 && v != 0.0 {
                         gain += if v > 0.0 { 1.3 * v * m } else { v * m };
@@ -587,21 +610,7 @@ impl Rows<'_> {
             if !l.palette.is_empty() {
                 p = self.palette(p, there);
             }
-            // The brushes: a colour at the same brightness, only where there's glow to colour.
             if !paint.is_empty() {
-                let some = 0.1 + 0.9 * smoothstep(-0.5 * s.noise, 1.5 * s.noise + 0.05, over);
-                for (t, tint) in TINTS {
-                    let m = brush(t) * some;
-                    if m > 0.0 {
-                        let y0 = luma(p).max(0.0);
-                        let ty = luma(tint);
-                        // Bright cores stay pale, as they are in nature.
-                        let m = 0.75 * m * (1.0 - 0.6 * smoothstep(0.6, 1.0, y0));
-                        for c in 0..3 {
-                            p[c] += (tint[c] / ty * y0 - p[c]) * m;
-                        }
-                    }
-                }
                 let d = brush(Tool::Darken);
                 if d > 0.0 {
                     p = p.map(|v| v * (1.0 - 0.75 * d));
@@ -657,16 +666,27 @@ fn finish(l: &Look, p: &mut [Vec<f32>; 3]) {
     let (b, c, k) = ((l.bright / 100.0) as f32, (l.contrast / 100.0) as f32, (l.black / 100.0) as f32);
     let gamma = 2f32.powf(-b);
     let same = b == 0.0 && c == 0.0 && k == 0.0;
-    p.par_iter_mut().for_each(|p| {
+    let (warm, tint) = ((l.warmth / 100.0) as f32, (l.tint / 100.0) as f32);
+    let gain = [warm * 0.35 + tint * 0.1, -tint * 0.2, tint * 0.1 - warm * 0.35].map(|v| 2f32.powf(v));
+    let table = |i: usize| (l.curves[i].len() > 1).then(|| flightroom_core::curve::curve_table(&l.curves[i]));
+    let light = table(0);
+    p.par_iter_mut().enumerate().for_each(|(ch, p)| {
+        let own = table(ch + 1);
+        let gain = gain[ch];
         p.par_chunks_mut(1 << 14).for_each(|p| {
             for v in p {
-                let mut x = v.clamp(0.0, 1.0);
+                let mut x = (*v * gain).clamp(0.0, 1.0);
                 if !same {
                     let lo = 0.25 * k;
                     x = if lo >= 0.0 { ((x - lo) / (1.0 - lo)).max(0.0) } else { -lo + x * (1.0 + lo) };
                     x = x.powf(gamma);
                     let s = x * x * (3.0 - 2.0 * x);
                     x += (s - x) * c;
+                }
+                for t in [&light, &own].into_iter().flatten() {
+                    let at = x.clamp(0.0, 1.0) * 255.0;
+                    let i = (at as usize).min(254);
+                    x = t[i] + (t[i + 1] - t[i]) * (at - i as f32);
                 }
                 *v = x.clamp(0.0, 1.0);
             }
@@ -752,10 +772,15 @@ mod tests {
         let all = [0, 0, w, h];
         let was = n.draw(&Look::default(), 0, all);
         let st = |tool, x0: f32, x1: f32| Stroke { tool, pts: (0..20).map(|i| [x0 + (x1 - x0) * i as f32 / 19.0, 0.5]).collect(), r: 0.05, strength: 1.0 };
+        // Blue on a red cloud: there's no blue to strengthen. Red makes it redder.
         let mut l = Look { strokes: vec![st(Tool::Blue, 0.27, 0.31)], ..Look::default() };
+        let b0 = mean(&was, w, 350, 400, 15);
+        let b1 = mean(&n.draw(&l, 0, all), w, 350, 400, 15);
+        assert!((0..3).all(|c| (b0[c] - b1[c]).abs() < 0.02), "nothing blue was there: {b0:?} {b1:?}");
+        l.strokes[0].tool = Tool::Red;
         let a = n.draw(&l, 0, all);
-        let (b0, b1) = (mean(&was, w, 350, 400, 15), mean(&a, w, 350, 400, 15));
-        assert!(b1[2] > b1[0] && b0[0] > b0[2], "red cloud painted blue: {b1:?}");
+        let b1 = mean(&a, w, 350, 400, 15);
+        assert!(b1[0] - b1[2] > (b0[0] - b0[2]) * 1.3, "redder: {b0:?} {b1:?}");
         assert!((mean(&a, w, 850, 400, 15)[0] - mean(&was, w, 850, 400, 15)[0]).abs() < 1e-3);
         // Erasing it brings the picture back, drawn stroke by stroke or all at once.
         l.strokes.push(st(Tool::Erase, 0.25, 0.33));
@@ -764,6 +789,26 @@ mod tests {
         let f = fresh.draw(&l, 0, all);
         assert!((0..3).all(|c| (mean(&e, w, 350, 400, 15)[c] - b0[c]).abs() < 0.02));
         assert!(e[0].iter().zip(&f[0]).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+
+    #[test]
+    fn curves_and_trimming() {
+        let (w, h, px, _) = sky();
+        let mut n = nebula(w, h, &px);
+        let was = n.draw(&Look::default(), 0, [0, 0, w, h]);
+        let at = |p: &[Vec<f32>; 3]| mean(p, w, 350, 400, 15);
+        let straight = vec![[0.0, 0.0], [255.0, 255.0]];
+        let mut l = Look { curves: [straight.clone(), vec![], vec![], vec![]], ..Look::default() };
+        assert!((0..3).all(|c| (at(&n.draw(&l, 0, [0, 0, w, h]))[c] - at(&was)[c]).abs() < 2e-3));
+        l.curves[3] = vec![[0.0, 0.0], [64.0, 100.0], [255.0, 255.0]];
+        let b = at(&n.draw(&l, 0, [0, 0, w, h]));
+        assert!(b[2] > at(&was)[2] + 0.05 && (b[0] - at(&was)[0]).abs() < 2e-3);
+        let mut l = Look { strokes: vec![Stroke { tool: Tool::Red, pts: vec![[0.5, 0.25]], r: 0.04, strength: 1.0 }], ..Look::default() };
+        l.retrim(0.0, 10.0);
+        let s = &l.strokes[0];
+        assert!((s.pts[0][0] - 0.5).abs() < 1e-6 && (s.pts[0][1] - 0.1875).abs() < 1e-6 && (s.r - 0.05).abs() < 1e-6);
+        l.retrim(10.0, 0.0);
+        assert!((l.strokes[0].pts[0][1] - 0.25).abs() < 1e-6);
     }
 
     #[test]

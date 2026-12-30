@@ -175,12 +175,23 @@ mod tests {
         let mut last = 0.0;
         super::install(&|| false, &mut |p, _| last = p).unwrap();
         assert_eq!(last, 1.0);
+        works();
+    }
+
+    /// The same with the Siril at hand: FR4_HOME=<empty dir> FR4_SIRIL=<siril-cli>
+    #[test]
+    #[ignore]
+    fn siril_works() {
+        works();
+    }
+
+    fn works() {
         let bin = super::installed().unwrap();
         let t = flightroom_astro::steps::targets(&super::catalogue().unwrap());
         assert!(t.len() > 5000, "{} targets", t.len());
         std::fs::create_dir_all(super::work()).unwrap();
         let mut s = flightroom_astro::siril::Siril::new(bin, &super::work()).unwrap();
-        flightroom_astro::fits::write_rgb(&s.dir.join("a.fit"), 600, 400, |y, l| l.iter_mut().enumerate().for_each(|(i, v)| *v = 0.05 + ((i * 7 + y * 13) % 17) as f32 * 0.001)).unwrap();
+        flightroom_astro::fits::write_rgb(&s.dir.join("a.fit"), 600, 400, |y, l| l.iter_mut().enumerate().for_each(|(i, v)| *v = 0.05 + (((y * 1800 + i) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 44) as f32 * 2e-9 * (1.0 + i as f32 / 1800.0))).unwrap();
         let c = ["load a", "subsky 1", "denoise", "autostretch", "save b"].map(String::from);
         s.run(&c, &Default::default(), &mut |_| {}).unwrap();
         assert_eq!(flightroom_astro::fits::read_rgb(&s.dir.join("b.fit")).unwrap().0, 600);

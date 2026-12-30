@@ -4,6 +4,7 @@
 //! folder; the photo's file is never changed.
 
 mod engine;
+mod guide;
 mod panel;
 pub mod setup;
 mod stacking;
@@ -51,6 +52,14 @@ struct Open {
     from: Option<Edit>,
 }
 
+impl Open {
+    /// Its size once the edges are trimmed.
+    fn shown(&self) -> [usize; 2] {
+        let t = (self.edit.steps.trim / 100.0).clamp(0.0, 0.4);
+        self.size.map(|v| v - 2 * (v as f64 * t).round() as usize)
+    }
+}
+
 struct Brush {
     tool: Option<Tool>,
     /// Of the picture's long side.
@@ -81,6 +90,10 @@ pub struct Astro {
     find: String,
     export: ExportBox,
     credits: bool,
+    /// The guide beside the photo, and the step it's at.
+    guide: Option<usize>,
+    curve: usize,
+    curve_held: Option<usize>,
 }
 
 #[derive(Default)]
@@ -126,6 +139,9 @@ impl Astro {
             find: String::new(),
             export: ExportBox::default(),
             credits: false,
+            guide: None,
+            curve: 0,
+            curve_held: None,
         }
     }
 
@@ -344,6 +360,9 @@ impl Astro {
         if self.open.is_some() && show {
             egui::Panel::right("astro-panel").exact_size(PANEL).frame(egui::Frame::new().fill(BG2)).show(ui, |ui| self.panel(ui, sh));
         }
+        if self.guide.is_some() {
+            egui::Panel::left("astro-guide").exact_size(guide::WIDTH).resizable(false).frame(egui::Frame::new().fill(BG2)).show(ui, |ui| self.guide_panel(ui, sh));
+        }
         let stage = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(if self.open.is_some() { STAGE } else { BG }))
             .show(ui, |ui| {
@@ -404,7 +423,7 @@ impl Astro {
                 let p = self.open.as_ref().map(|o| &o.path).or(self.opening.as_ref());
                 let title = p.map_or("Astro".into(), |p| p.file_stem().unwrap_or_default().to_string_lossy().to_string());
                 let line = match &self.open {
-                    Some(o) => format!("{} × {}", o.size[0], o.size[1]),
+                    Some(o) => format!("{} × {}", o.shown()[0], o.shown()[1]),
                     None => "Stack and process photos of the night sky".into(),
                 };
                 let font = theme_title();
@@ -458,6 +477,9 @@ impl Astro {
                     if ui.add_enabled_ui(u, |ui| widgets::icon_btn(ui, "undo", "Undo (Ctrl+Z)", false, 32.0, 16.0)).inner.clicked() {
                         self.step(true);
                     }
+                }
+                if widgets::icon_btn(ui, "guide", "Guide: editing a night-sky photo step by step", self.guide.is_some(), 32.0, 16.0).clicked() {
+                    self.guide = if self.guide.is_some() { None } else { Some(if has { 2 } else { 0 }) };
                 }
                 self.status(ui);
             });
@@ -516,7 +538,7 @@ impl Astro {
         if need {
             ui.label(egui::RichText::new("Astro works with Siril").font(semibold(18.0)).color(TEXT));
             ui.add_space(8.0);
-            para(ui, "Siril is a free astrophotography program. It does the stacking and processing here, hidden in the background. You only download it once.");
+            para(ui, "Siril is a free astrophotography program. It does the stacking and processing here, hidden in the background.");
             ui.add_space(20.0);
             if let Some(b) = busy.filter(|b| b.kind == Kind::Install) {
                 ui.label(widgets::small(format!("{}… {}%", b.text, (b.part * 100.0) as u32)));
@@ -546,6 +568,12 @@ impl Astro {
                     self.pick(&ctx, sh);
                 }
             });
+            if self.guide.is_none() {
+                ui.add_space(12.0);
+                if widgets::btn(ui, Some("guide"), "New to this? Read the guide", B::Ghost, true).clicked() {
+                    self.guide = Some(0);
+                }
+            }
         }
         if let Some(e) = &self.error {
             ui.add_space(16.0);
@@ -566,7 +594,7 @@ impl Astro {
         let rect = ui.max_rect();
         let ppp = ctx.pixels_per_point();
         let Some(o) = &self.open else { return };
-        let full = [o.size[0] as f64, o.size[1] as f64];
+        let full = o.shown().map(|v| v as f64);
         let resp = ui.interact(rect, ui.scope_id().with("astro-stage"), Sense::click_and_drag());
         let p = ui.painter_at(rect);
         let fit = (rect.width() as f64 * ppp as f64 / full[0]).min(rect.height() as f64 * ppp as f64 / full[1]).min(1.0);
@@ -832,8 +860,18 @@ impl Astro {
         match w {
             "export" => self.export.open = on,
             "credits" => self.credits = on,
+            "guide" => self.guide = on.then_some(6),
             _ => self.stack.as_mut().unwrap().test_more(on),
         }
+    }
+    /// Trimmed, stretched by hand, and a curve.
+    pub fn test_tools(&mut self) {
+        self.change(true, |e| {
+            (e.steps.trim, e.steps.stretch, e.steps.lift) = (6.0, "levels".into(), 35.0);
+            let l = Arc::make_mut(&mut e.look);
+            l.retrim(0.0, 6.0);
+            l.curves[0] = vec![[0.0, 0.0], [60.0, 45.0], [150.0, 170.0], [255.0, 255.0]];
+        });
     }
     pub fn test_export(&mut self, sh: &mut Shared, jpeg: Option<u8>) {
         self.export_to(sh, jpeg.is_none(), jpeg, false);

@@ -2844,7 +2844,7 @@ impl Develop {
                 self.rt.curve_ch = i;
                 let ch = chans[i];
                 let pts: Vec<[f64; 2]> = a[ch].as_array().map_or(vec![[0.0, 0.0], [255.0, 255.0]], |v| v.iter().map(|p| [p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)]).collect());
-                if let Some((v, done)) = self.curve_box(ui, &pts, i) {
+                if let Some((v, done)) = curve_box(ui, &pts, i, &mut self.rt.curve_drag) {
                     set(self, Box::new(move |a| a[ch] = json!(v)), done);
                 }
             }
@@ -2903,74 +2903,74 @@ impl Develop {
             }
         }
     }
+}
 
-    /// A Curves box (Photoshop's spline): returns the new points and whether the change is done.
-    fn curve_box(&mut self, ui: &mut Ui, pts: &[[f64; 2]], ch: usize) -> Option<(Vec<[f64; 2]>, bool)> {
-        let side = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click_and_drag());
-        let p = ui.painter();
-        p.rect_filled(rect, CornerRadius::same(R), WELL);
-        for i in 1..4 {
-            let t = i as f32 / 4.0;
-            p.vline(rect.left() + t * rect.width(), rect.y_range(), Stroke::new(1.0, LINE));
-            p.hline(rect.x_range(), rect.top() + t * rect.height(), Stroke::new(1.0, LINE));
-        }
-        let to = |x: f64, y: f64| egui::pos2(rect.left() + (x / 255.0) as f32 * rect.width(), rect.bottom() - (y / 255.0) as f32 * rect.height());
-        let from = |q: Pos2| (((q.x - rect.left()) / rect.width() * 255.0).clamp(0.0, 255.0) as f64, ((rect.bottom() - q.y) / rect.height() * 255.0).clamp(0.0, 255.0) as f64);
-        let color = [TEXT, Color32::from_rgb(0xe5, 0x60, 0x6e), OK, INFO][ch];
-        let table = rx::curve_table(pts);
-        let line: Vec<Pos2> = (0..=64).map(|i| {
-            let x = (i * 4).min(255);
-            to(x as f64, table[x] as f64 * 255.0)
-        }).collect();
-        p.add(egui::Shape::line(line, Stroke::new(1.5, color)));
-        for [x, y] in pts {
-            p.circle(to(*x, *y), 4.5, BG2, Stroke::new(1.5, color));
-        }
-        let near = |q: Pos2| pts.iter().position(|[x, y]| to(*x, *y).distance(q) < 10.0);
-        let mut out = None;
-        if resp.double_clicked() {
-            if let Some(i) = resp.interact_pointer_pos().and_then(near) {
-                if i != 0 && i != pts.len() - 1 {
-                    let mut v = pts.to_vec();
-                    v.remove(i);
-                    out = Some((v, true));
-                }
-            }
-        } else if resp.drag_started() {
-            if let Some(q) = resp.interact_pointer_pos() {
-                self.rt.curve_drag = near(q).or_else(|| {
-                    let (x, _) = from(q);
-                    let y = table[x.round() as usize] as f64 * 255.0;
-                    let mut v = pts.to_vec();
-                    v.push([x.round(), y.round()]);
-                    v.sort_by(|a, b| a[0].total_cmp(&b[0]));
-                    let at = v.iter().position(|p| p[0] == x.round());
-                    out = Some((v, false));
-                    at
-                });
-            }
-        } else if resp.dragged() {
-            if let (Some(i), Some(q)) = (self.rt.curve_drag, resp.interact_pointer_pos()) {
-                let (mut x, y) = from(q);
-                let mut v = pts.to_vec();
-                if i < v.len() {
-                    let lo = if i == 0 { 0.0 } else { v[i - 1][0] + 1.0 };
-                    let hi = if i + 1 == v.len() { 255.0 } else { v[i + 1][0] - 1.0 };
-                    if i == 0 || i + 1 == v.len() {
-                        x = v[i][0];
-                    }
-                    v[i] = [x.clamp(lo, hi).round(), y.round()];
-                    out = Some((v, false));
-                }
-            }
-        }
-        if resp.drag_stopped() {
-            self.rt.curve_drag = None;
-            out = Some((out.map(|o| o.0).unwrap_or(pts.to_vec()), true));
-        }
-        out
+/// A Curves box (Photoshop's spline): returns the new points and whether the change is done.
+pub fn curve_box(ui: &mut Ui, pts: &[[f64; 2]], ch: usize, held: &mut Option<usize>) -> Option<(Vec<[f64; 2]>, bool)> {
+    let side = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(side, side), Sense::click_and_drag());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(R), WELL);
+    for i in 1..4 {
+        let t = i as f32 / 4.0;
+        p.vline(rect.left() + t * rect.width(), rect.y_range(), Stroke::new(1.0, LINE));
+        p.hline(rect.x_range(), rect.top() + t * rect.height(), Stroke::new(1.0, LINE));
     }
+    let to = |x: f64, y: f64| egui::pos2(rect.left() + (x / 255.0) as f32 * rect.width(), rect.bottom() - (y / 255.0) as f32 * rect.height());
+    let from = |q: Pos2| (((q.x - rect.left()) / rect.width() * 255.0).clamp(0.0, 255.0) as f64, ((rect.bottom() - q.y) / rect.height() * 255.0).clamp(0.0, 255.0) as f64);
+    let color = [TEXT, Color32::from_rgb(0xe5, 0x60, 0x6e), OK, INFO][ch];
+    let table = rx::curve_table(pts);
+    let line: Vec<Pos2> = (0..=64).map(|i| {
+        let x = (i * 4).min(255);
+        to(x as f64, table[x] as f64 * 255.0)
+    }).collect();
+    p.add(egui::Shape::line(line, Stroke::new(1.5, color)));
+    for [x, y] in pts {
+        p.circle(to(*x, *y), 4.5, BG2, Stroke::new(1.5, color));
+    }
+    let near = |q: Pos2| pts.iter().position(|[x, y]| to(*x, *y).distance(q) < 10.0);
+    let mut out = None;
+    if resp.double_clicked() {
+        if let Some(i) = resp.interact_pointer_pos().and_then(near) {
+            if i != 0 && i != pts.len() - 1 {
+                let mut v = pts.to_vec();
+                v.remove(i);
+                out = Some((v, true));
+            }
+        }
+    } else if resp.drag_started() {
+        if let Some(q) = resp.interact_pointer_pos() {
+            *held = near(q).or_else(|| {
+                let (x, _) = from(q);
+                let y = table[x.round() as usize] as f64 * 255.0;
+                let mut v = pts.to_vec();
+                v.push([x.round(), y.round()]);
+                v.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                let at = v.iter().position(|p| p[0] == x.round());
+                out = Some((v, false));
+                at
+            });
+        }
+    } else if resp.dragged() {
+        if let (Some(i), Some(q)) = (*held, resp.interact_pointer_pos()) {
+            let (mut x, y) = from(q);
+            let mut v = pts.to_vec();
+            if i < v.len() {
+                let lo = if i == 0 { 0.0 } else { v[i - 1][0] + 1.0 };
+                let hi = if i + 1 == v.len() { 255.0 } else { v[i + 1][0] - 1.0 };
+                if i == 0 || i + 1 == v.len() {
+                    x = v[i][0];
+                }
+                v[i] = [x.clamp(lo, hi).round(), y.round()];
+                out = Some((v, false));
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        *held = None;
+        out = Some((out.map(|o| o.0).unwrap_or(pts.to_vec()), true));
+    }
+    out
 }
 
 const HANDLES: [(i8, i8); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];

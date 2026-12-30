@@ -20,6 +20,7 @@ mod rpanel;
 mod scope;
 mod tonecurve;
 pub use masking::ai_ring;
+pub use retouch::curve_box;
 pub use engine::{export_batch, ExportItem, ExportMsg, ExportOpts};
 pub mod panels;
 

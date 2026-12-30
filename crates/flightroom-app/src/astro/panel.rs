@@ -30,20 +30,21 @@ fn reset(sec: &str, e: &mut Edit, d: &Edit) {
     let dl = &*d.look;
     match sec {
         "background" => {
-            *s = Steps { bg: ds.bg, bg_rbf: ds.bg_rbf, bg_degree: ds.bg_degree, bg_samples: ds.bg_samples, bg_tolerance: ds.bg_tolerance, bg_smooth: ds.bg_smooth, ..s.clone() };
+            l.retrim(s.trim, ds.trim);
+            *s = Steps { trim: ds.trim, bg: ds.bg, bg_rbf: ds.bg_rbf, bg_degree: ds.bg_degree, bg_samples: ds.bg_samples, bg_tolerance: ds.bg_tolerance, bg_smooth: ds.bg_smooth, ..s.clone() };
         }
         "color" => {
             *s = Steps { stars: ds.stars, target: ds.target.clone(), ra: ds.ra, dec: ds.dec, focal: ds.focal, pixel: ds.pixel, green: ds.green, sat: ds.sat, ..s.clone() };
         }
-        "detail" => *s = Steps { sharpen: ds.sharpen, denoise: ds.denoise, ..s.clone() },
+        "detail" => *s = Steps { sharpen: ds.sharpen, denoise: ds.denoise, banding: ds.banding, banding_vert: ds.banding_vert, ..s.clone() },
         "stretch" => {
-            *s = Steps { stretch: ds.stretch.clone(), shadows: ds.shadows, sky: ds.sky, asinh: ds.asinh, asinh_black: ds.asinh_black, d: ds.d, b: ds.b, sp: ds.sp, lp: ds.lp, hp: ds.hp, ..s.clone() };
+            *s = Steps { stretch: ds.stretch.clone(), shadows: ds.shadows, sky: ds.sky, low: ds.low, high: ds.high, lift: ds.lift, asinh: ds.asinh, asinh_black: ds.asinh_black, d: ds.d, b: ds.b, sp: ds.sp, lp: ds.lp, hp: ds.hp, ..s.clone() };
         }
         "nebula" => {
-            l = Look { stars: l.stars, star_size: l.star_size, star_color: l.star_color, purple: l.purple, bright: l.bright, contrast: l.contrast, black: l.black, ..dl.clone() };
+            l = Look { stars: l.stars, star_size: l.star_size, star_color: l.star_color, purple: l.purple, bright: l.bright, contrast: l.contrast, black: l.black, warmth: l.warmth, tint: l.tint, curves: l.curves, ..dl.clone() };
         }
         "stars" => l = Look { stars: dl.stars, star_size: dl.star_size, star_color: dl.star_color, purple: dl.purple, ..l },
-        _ => l = Look { bright: dl.bright, contrast: dl.contrast, black: dl.black, ..l },
+        _ => l = Look { bright: dl.bright, contrast: dl.contrast, black: dl.black, warmth: dl.warmth, tint: dl.tint, curves: dl.curves.clone(), ..l },
     }
     if l != *e.look {
         e.look = std::sync::Arc::new(l);
@@ -55,6 +56,9 @@ fn edited(sec: &str, e: &Edit, d: &Edit) -> bool {
     reset(sec, &mut x, d);
     x != *e
 }
+
+/// The panel's sections, in the order a photo is edited.
+pub(super) const SECTIONS: [(&str, &str); 7] = [("background", "Background"), ("color", "Color"), ("detail", "Detail"), ("stretch", "Stretch"), ("nebula", "Nebula"), ("stars", "Stars"), ("finish", "Finish")];
 
 impl Astro {
     pub(super) fn panel(&mut self, ui: &mut Ui, sh: &mut Shared) {
@@ -70,7 +74,7 @@ impl Astro {
                 self.problems(ui);
                 ui.add_space(6.0);
                 let base = Edit::new(self.open.as_ref().is_some_and(|o| o.linear));
-                for (id, title) in [("background", "Background"), ("color", "Color"), ("detail", "Detail"), ("stretch", "Stretch"), ("nebula", "Nebula"), ("stars", "Stars"), ("finish", "Finish")] {
+                for (id, title) in SECTIONS {
                     let open = sh.cfg.astro_open.iter().any(|x| x == id);
                     let e = self.open.as_ref().is_some_and(|o| edited(id, &o.edit, &base));
                     let (click, clear, _) = header(ui, title, open, e);
@@ -186,6 +190,17 @@ impl Astro {
     }
 
     fn background(&mut self, ui: &mut Ui) {
+        let Some(o) = &self.open else { return };
+        let r = ui.scope(|ui| slider(ui, "as-trim", "Trim edges", o.edit.steps.trim, 0.0, 20.0, 0.0, 0.5, 1, false, true));
+        hint(ui, r.response.rect, "as-trim", "Takes ragged or dark edges off all four sides, in percent");
+        if let Some(c) = r.inner {
+            self.change(c.done, |e| {
+                let was = std::mem::replace(&mut e.steps.trim, c.value);
+                if !e.look.strokes.is_empty() {
+                    std::sync::Arc::make_mut(&mut e.look).retrim(was, c.value);
+                }
+            });
+        }
         if !self.check(ui, "Remove light pollution", "Evens out glow from cities and the moon, and color casts across the sky", |s| &mut s.bg) {
             return;
         }
@@ -282,16 +297,20 @@ impl Astro {
     fn detail(&mut self, ui: &mut Ui) {
         self.step_slider(ui, "as-denoise", sl("Denoise", 0.0, 100.0), |s| &mut s.denoise, "Siril's noise reduction");
         self.step_u32(ui, "as-sharpen", sl("Sharpen", 0.0, 30.0), |s| &mut s.sharpen, "Siril's deconvolution: undoes the blur of the air and the lens, measured on the stars. 10 is a good start");
+        self.step_slider(ui, "as-band", sl("Banding", 0.0, 100.0), |s| &mut s.banding, "Takes off faint stripes that some cameras leave in dark photos");
+        if self.open.as_ref().is_some_and(|o| o.edit.steps.banding > 0.0) {
+            self.check(ui, "Stripes run up and down", "Off: the stripes run from left to right", |s| &mut s.banding_vert);
+        }
     }
 
     fn stretch(&mut self, ui: &mut Ui) {
-        const KINDS: [(&str, &str); 4] = [("auto", "Auto"), ("asinh", "Asinh"), ("ghs", "Hyperbolic"), ("none", "None")];
+        const KINDS: [(&str, &str); 5] = [("auto", "Auto"), ("levels", "Levels"), ("asinh", "Asinh"), ("ghs", "Hyperbolic"), ("none", "None")];
         let Some(o) = &self.open else { return };
         let mut k = o.edit.steps.stretch.clone();
         let was = k.clone();
         let label = KINDS.iter().find(|x| x.0 == k).map_or("Auto", |x| x.1);
         widgets::Dd::from_id_salt("astro-stretch").width(ui.available_width()).size(26.0, 12.0).tip("How the dark photo is brightened").selected_text(label).show_ui(ui, |ui| {
-            for ((id, l), h) in KINDS.iter().zip(["Finds it by itself", "Keeps star colors", "Full control", "Already bright"]) {
+            for ((id, l), h) in KINDS.iter().zip(["Finds it by itself", "Simple, by hand", "Keeps star colors", "Full control", "Already bright"]) {
                 if widgets::Item::new(l).hint(h).checked(k == *id).show(ui) {
                     k = id.to_string();
                 }
@@ -305,15 +324,20 @@ impl Astro {
                 self.step_slider(ui, "as-sky", Sl { step: 0.01, decimals: 2, ..sl("Sky", 0.05, 0.4) }, |s| &mut s.sky, "How bright the sky ends up");
                 self.step_slider(ui, "as-shadows", Sl { step: 0.1, decimals: 1, ..sl("Black point", -5.0, 0.0) }, |s| &mut s.shadows, "Closer to 0 makes the sky darker and hides faint parts");
             }
+            "levels" => {
+                self.step_slider(ui, "as-lift", Sl { step: 0.5, decimals: 1, ..sl("Midtones", 0.0, 100.0) }, |s| &mut s.lift, "How much the dark parts are brightened");
+                self.step_slider(ui, "as-low", Sl { step: 0.0005, decimals: 4, ..sl("Black point", 0.0, 0.1) }, |s| &mut s.low, "What becomes black: keep it left of the sky");
+                self.step_slider(ui, "as-high", Sl { step: 0.01, decimals: 2, ..sl("White point", 0.1, 1.0) }, |s| &mut s.high, "What becomes white: lower burns out bright stars");
+            }
             "asinh" => {
-                self.step_slider(ui, "as-asinh", sl("Amount", 1.0, 1000.0), |s| &mut s.asinh, "");
-                self.step_slider(ui, "as-asinhb", Sl { step: 0.0005, decimals: 4, ..sl("Black point", 0.0, 0.1) }, |s| &mut s.asinh_black, "");
+                self.step_slider(ui, "as-asinh", sl("Amount", 1.0, 1000.0), |s| &mut s.asinh, "How much the dark parts are brightened");
+                self.step_slider(ui, "as-asinhb", Sl { step: 0.0005, decimals: 4, ..sl("Black point", 0.0, 0.1) }, |s| &mut s.asinh_black, "What becomes black: keep it left of the sky");
             }
             "ghs" => {
-                self.step_slider(ui, "as-d", Sl { step: 0.1, decimals: 1, ..sl("Amount", 0.0, 10.0) }, |s| &mut s.d, "");
+                self.step_slider(ui, "as-d", Sl { step: 0.1, decimals: 1, ..sl("Amount", 0.0, 10.0) }, |s| &mut s.d, "How strong the stretch is");
                 self.step_slider(ui, "as-b", Sl { step: 0.1, decimals: 1, ..sl("Focus", -5.0, 15.0) }, |s| &mut s.b, "Higher puts more of the stretch around the center");
                 self.step_slider(ui, "as-sp", Sl { step: 0.001, decimals: 3, ..sl("Center", 0.0, 0.3) }, |s| &mut s.sp, "The brightness that's stretched most: just over the sky's");
-                self.step_slider(ui, "as-lp", Sl { step: 0.001, decimals: 3, ..sl("Protect dark", 0.0, 0.3) }, |s| &mut s.lp, "");
+                self.step_slider(ui, "as-lp", Sl { step: 0.001, decimals: 3, ..sl("Protect dark", 0.0, 0.3) }, |s| &mut s.lp, "Below this, the sky's noise is brightened less");
                 self.step_slider(ui, "as-hp", Sl { step: 0.01, decimals: 2, ..sl("Protect light", 0.0, 1.0) }, |s| &mut s.hp, "Lower keeps the stars from growing");
             }
             _ => {}
@@ -362,10 +386,10 @@ impl Astro {
     fn brushes(&mut self, ui: &mut Ui) {
         const T: [(Tool, &str, &str); 7] = [
             (Tool::Reveal, "luminance", "Reveal: brings out faint glow where you paint"),
-            (Tool::Red, "", "Red: hydrogen"),
-            (Tool::Teal, "", "Teal: oxygen"),
-            (Tool::Blue, "", "Blue: lit dust"),
-            (Tool::Gold, "", "Gold: warm dust"),
+            (Tool::Red, "", "Red: strengthens hydrogen's red"),
+            (Tool::Teal, "", "Teal: strengthens oxygen's teal"),
+            (Tool::Blue, "", "Blue: strengthens dust lit by stars"),
+            (Tool::Gold, "", "Gold: strengthens warm dust"),
             (Tool::Darken, "burn", "Darken the sky"),
             (Tool::Erase, "eraser", "Erase what you painted"),
         ];
@@ -422,15 +446,40 @@ impl Astro {
     }
 
     fn finish(&mut self, ui: &mut Ui) {
+        self.look_slider(ui, "as-warm", sl("Warmth", -100.0, 100.0), |l| &mut l.warmth, None, "Bluer or more orange");
+        self.look_slider(ui, "as-tint", sl("Tint", -100.0, 100.0), |l| &mut l.tint, None, "Greener or pinker");
         self.look_slider(ui, "as-bright", sl("Brightness", -100.0, 100.0), |l| &mut l.bright, None, "");
         self.look_slider(ui, "as-contrast", sl("Contrast", -100.0, 100.0), |l| &mut l.contrast, None, "");
         self.look_slider(ui, "as-black", sl("Blacks", -100.0, 100.0), |l| &mut l.black, None, "Higher makes the sky darker");
+        self.curves(ui);
+    }
+
+    /// The curve: light, or one color. Drag to bend it, double-click a point to take it off.
+    fn curves(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Curve").size(12.0).color(MUTED)).on_hover_text("Drag to bend it. Double-click a point to remove it");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::seg_small(ui, &mut self.curve, &[(0, "All"), (1, "Red"), (2, "Green"), (3, "Blue")]);
+            });
+        });
+        ui.add_space(6.0);
+        let Some(o) = &self.open else { return };
+        let ch = self.curve;
+        let mut pts = o.edit.look.curves[ch].clone();
+        if pts.len() < 2 {
+            pts = vec![[0.0, 0.0], [255.0, 255.0]];
+        }
+        if let Some((v, done)) = crate::develop::curve_box(ui, &pts, ch, &mut self.curve_held) {
+            let v = if v == [[0.0, 0.0], [255.0, 255.0]] { Vec::new() } else { v };
+            self.look(done, |l| l.curves[ch] = v);
+        }
     }
 }
 
 /// A look without its strokes (they can be long, and a slider doesn't need them).
 fn scalars(l: &Look) -> Look {
-    Look { strokes: Vec::new(), palette: l.palette.clone(), ..*l }
+    Look { strokes: Vec::new(), palette: l.palette.clone(), curves: Default::default(), ..*l }
 }
 
 /// A tooltip over a slider's label.
