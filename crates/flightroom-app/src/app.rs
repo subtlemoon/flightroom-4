@@ -1662,6 +1662,20 @@ mod shots {
         check(&mut h, "cull");
         h.key_press(egui::Key::D);
         check(&mut h, "develop");
+        // FR4_STACK (with FR4_SIRIL): a stack open in Astro too.
+        h.state_mut().switch(Tab::Astro);
+        check(&mut h, "astro-empty");
+        if let Ok(p) = std::env::var("FR4_STACK") {
+            let ctx = h.ctx.clone();
+            let app = h.state_mut();
+            app.astro.take(&ctx, &mut app.sh, vec![p.into()]);
+            while h.state().astro.test_busy() {
+                h.step();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            check(&mut h, "astro");
+        }
+        h.state_mut().switch(Tab::Develop);
         // Going through the photos many times must not keep growing.
         for round in 0..std::env::var("FR4_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(4) {
             for k in [egui::Key::ArrowRight, egui::Key::ArrowRight, egui::Key::ArrowLeft, egui::Key::ArrowLeft] {
