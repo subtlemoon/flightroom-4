@@ -1773,6 +1773,9 @@ mod shots {
         }
         brief(&mut h);
         save(&mut h, "astro-1-stack");
+        h.state_mut().astro.test_window("more", true);
+        brief(&mut h);
+        save(&mut h, "astro-1-stack-more");
         h.state_mut().astro.test_stack(&ctx);
         for _ in 0..40 {
             h.step();
@@ -1803,6 +1806,7 @@ mod shots {
         done(&mut h, 20);
         save(&mut h, "astro-5-before");
         h.key_press(egui::Key::Backslash);
+        brief(&mut h);
         h.state_mut().sh.cfg.astro_open = ["background", "color", "detail", "stretch", "nebula", "stars", "finish"].map(String::from).to_vec();
         h.state_mut().astro.test_stars();
         done(&mut h, 60);
@@ -1822,6 +1826,12 @@ mod shots {
         save(&mut h, "astro-7-zoom-first");
         done(&mut h, 120);
         save(&mut h, "astro-7-zoom");
+        for w in ["export", "credits"] {
+            h.state_mut().astro.test_window(w, true);
+            brief(&mut h);
+            save(&mut h, &format!("astro-w-{w}"));
+            h.state_mut().astro.test_window(w, false);
+        }
         // Export, then a RAW straight from a camera.
         for q in [None, Some(95)] {
             let app = h.state_mut();
@@ -1855,6 +1865,21 @@ mod shots {
         h.state_mut().astro.close();
         let work = config::data_dir().join("siril/work");
         assert_eq!(std::fs::read_dir(work).map_or(0, |d| d.count()), 0, "Siril's folder is gone");
+    }
+
+    /// The Astro tab before Siril is here: FR4_HOME=<empty> FR4_SIRIL="" FR4_SHOTS=<out>.
+    #[test]
+    #[ignore]
+    fn astro_first() {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1100.0, 720.0)).with_accessibility_check(false).wgpu().build_eframe(|cc| App::new(cc));
+        h.state_mut().switch(Tab::Astro);
+        brief(&mut h);
+        save(&mut h, "astro-first");
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.astro.take(&ctx, &mut app.sh, vec!["/tmp/a.fit".into()]);
+        brief(&mut h);
+        save(&mut h, "astro-first-photo");
     }
 
     /// Crop: a drag inside moves the photo behind the frame; a corner is caught from just

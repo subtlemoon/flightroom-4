@@ -516,7 +516,7 @@ impl Astro {
         if need {
             ui.label(egui::RichText::new("Astro works with Siril").font(semibold(18.0)).color(TEXT));
             ui.add_space(8.0);
-            para(ui, "Siril is the free astrophotography program that does the stacking and processing here. Flightroom gets it once from siril.org and runs it for you.");
+            para(ui, "Siril is a free astrophotography program. It does the stacking and processing here, hidden in the background. You only download it once.");
             ui.add_space(20.0);
             if let Some(b) = busy.filter(|b| b.kind == Kind::Install) {
                 ui.label(widgets::small(format!("{}… {}%", b.text, (b.part * 100.0) as u32)));
@@ -827,6 +827,13 @@ impl Astro {
     pub fn test_stars(&mut self) {
         self.change(true, |e| e.steps.stars = true);
         self.find = "orion".into();
+    }
+    pub fn test_window(&mut self, w: &str, on: bool) {
+        match w {
+            "export" => self.export.open = on,
+            "credits" => self.credits = on,
+            _ => self.stack.as_mut().unwrap().test_more(on),
+        }
     }
     pub fn test_export(&mut self, sh: &mut Shared, jpeg: Option<u8>) {
         self.export_to(sh, jpeg.is_none(), jpeg, false);

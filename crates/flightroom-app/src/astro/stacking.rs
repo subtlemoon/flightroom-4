@@ -18,6 +18,13 @@ pub struct Stack {
     px: u64,
 }
 
+#[cfg(test)]
+impl Stack {
+    pub fn test_more(&mut self, on: bool) {
+        self.more = on;
+    }
+}
+
 impl Default for Stack {
     fn default() -> Self {
         Stack { job: Job { keep: 90, sigma: 3.0, ..Job::default() }, running: false, error: None, more: false, px: 24_000_000 }
