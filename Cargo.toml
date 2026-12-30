@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/flightroom-astro",
     "crates/flightroom-ai",
     "crates/flightroom-app",
     "crates/flightroom-core",

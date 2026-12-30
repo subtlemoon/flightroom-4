@@ -1795,6 +1795,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "flightroom-astro"
+version = "0.1.0"
+dependencies = [
+ "flightroom-core",
+ "half",
+ "image",
+ "jpeg-encoder",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flightroom-core"
 version = "0.1.0"
 dependencies = [
