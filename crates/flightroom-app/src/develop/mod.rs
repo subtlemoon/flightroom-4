@@ -119,6 +119,8 @@ pub struct Develop {
     cur: usize,
     open: Option<Open>,
     loading: Option<String>,
+    /// The photo being opened was online only (OneDrive) when asked for.
+    downloading: bool,
     error: Option<String>,
     shown: Option<Shown>,
     gen: u64,
@@ -147,6 +149,11 @@ pub struct Develop {
     /// R: Crop & straighten (the whole photo shows, the crop on top).
     crop_mode: bool,
     crop_drag: Option<crop::Drag>,
+    /// How far the photo has been moved behind the crop frame, in photo pixels on screen axes.
+    crop_off: [f64; 2],
+    /// For the crop test: the frame as last drawn.
+    #[cfg(test)]
+    pub crop_box: Option<egui::Rect>,
     crop_overlay_cfg: String,
     /// The rating and zoom keys (Settings), for the menus' hints.
     keys_cfg: Vec<String>,
@@ -201,6 +208,7 @@ impl Develop {
             cur: 0,
             open: None,
             loading: None,
+            downloading: false,
             error: None,
             shown: None,
             gen: 0,
@@ -216,6 +224,9 @@ impl Develop {
             clip: false,
             crop_mode: false,
             crop_drag: None,
+            crop_off: [0.0; 2],
+            #[cfg(test)]
+            crop_box: None,
             crop_overlay_cfg: String::new(),
             keys_cfg: Vec::new(),
             menu_act: None,
@@ -274,6 +285,11 @@ impl Develop {
     #[cfg(test)]
     pub fn test_adjust(&mut self, t: &str) {
         self.test_add_adjustment(t);
+    }
+
+    #[cfg(test)]
+    pub fn test_crop(&self) -> flightroom_engine::params::Crop {
+        self.open.as_ref().and_then(|o| o.s.crop).unwrap()
     }
 
     pub fn retouch_on(&self) -> bool {
@@ -372,6 +388,7 @@ impl Develop {
         self.shown = None;
         self.zoom = None;
         self.crop_drag = None;
+        self.crop_off = [0.0; 2];
         self.mk.photo_changed();
         self.grade_photo_changed();
         self.sent = None;
@@ -382,13 +399,9 @@ impl Develop {
             .raw
             .clone()
             .unwrap_or_else(|| library::photo_file(&p.id).to_string());
-        let sidecar = library::read_sidecar(Path::new(&p.sidecar)).ok().flatten();
         self.loading = Some(p.id.clone());
-        self.engine(ctx).send(Job::Open {
-            id: p.id.clone(),
-            path: file.into(),
-            sidecar,
-        });
+        self.downloading = flightroom_core::catalog::cloud_only(Path::new(&file));
+        self.engine(ctx).open(p.id.clone(), file.into(), p.sidecar.clone().into());
     }
 
     fn go(&mut self, sh: &mut Shared, ctx: &egui::Context, to: isize) {
@@ -640,6 +653,9 @@ impl Develop {
                 Done::Failed { id, err } => {
                     if self.loading.as_deref() == Some(id.as_str()) {
                         self.loading = None;
+                    } else if self.open.as_ref().is_none_or(|o| o.id != id) {
+                        // About a photo left behind meanwhile.
+                        continue;
                     }
                     self.error = Some(err);
                     sh.say("Develop couldn't draw this photo".into());
@@ -1191,6 +1207,9 @@ impl Develop {
                 FontId::proportional(14.0),
                 MUTED,
             );
+            if self.open.is_none() && self.loading.is_none() && resp.clicked() {
+                self.load(&ctx);
+            }
             return;
         }
         let Some(o) = &self.open else {
@@ -1198,7 +1217,7 @@ impl Develop {
                 painter.text(
                     rect.center(),
                     Align2::CENTER_CENTER,
-                    "Opening the RAW file…",
+                    if self.downloading { "Downloading this photo from the cloud…\nYou can work on other photos meanwhile." } else { "Opening the RAW file…" },
                     FontId::proportional(14.0),
                     MUTED,
                 );
@@ -1223,7 +1242,7 @@ impl Develop {
             self.zoom = None;
         }
         // Where the developed frame sits on the stage, and the upright photo (0-1) in it.
-        let frame_rect = match self.zoom {
+        let mut frame_rect = match self.zoom {
             None => egui::Rect::from_center_size(
                 area.center(),
                 egui::vec2((full[0] * fit_k) as f32 / ppp, (full[1] * fit_k) as f32 / ppp),
@@ -1236,6 +1255,16 @@ impl Develop {
                 )
             }
         };
+        // Cropping: the frame's own drags first, so the photo and the frame are drawn from the same moment.
+        let mut on_crop = false;
+        if let Some(v) = &crop_view {
+            let k = frame_rect.width() as f64 / full[0];
+            if o.problem.is_none() && self.shown.is_some() {
+                on_crop = self.crop_input(ui, area, &geo, v, k);
+            }
+            frame_rect = frame_rect.translate(egui::vec2((self.crop_off[0] * k) as f32, (self.crop_off[1] * k) as f32));
+        }
+        let frame_rect = frame_rect;
         let f2o = geo.frame_to_oriented(&fr);
         let o2f = flightroom_engine::color::inv3(&f2o);
         let (ow, oh) = (geo.ow, geo.oh);
@@ -1261,10 +1290,8 @@ impl Develop {
         let picking = (self.picking || self.mk.sampling) && ready;
         let on_handle = if picking {
             false
-        } else if let Some(v) = &crop_view {
-            let k = frame_rect.width() as f64 / full[0];
-            let overlay = self.crop_overlay_cfg.clone();
-            ready && self.crop_overlay(ui, area, &geo, v, k, &overlay)
+        } else if crop_view.is_some() {
+            on_crop
         } else if self.rt.on {
             ready && self.rt_stage(ui, &resp, ow, oh, &to_screen, &from_screen)
         } else {
@@ -1553,7 +1580,7 @@ impl Develop {
             painter.galley(r.min + egui::vec2(10.0, 6.0), g, TEXT);
         }
         if let Some(v) = &crop_view {
-            self.crop_paint(ui, area, &geo, v, frame_rect.width() as f64 / full[0], &self.crop_overlay_cfg);
+            self.crop_paint(ui, area, frame_rect.center(), &geo, v, frame_rect.width() as f64 / full[0], &self.crop_overlay_cfg);
         }
         if self.rt.on && !s.before {
             self.rt_overlay(ui, rect, &to_screen, &from_screen);

@@ -27,12 +27,16 @@ const HANDLES: [&str; 8] = ["tl", "t", "tr", "r", "br", "b", "bl", "l"];
 
 /// Is a crop frame (oriented px) inside the photo?
 pub fn inside(geo: &Geometry, f: &Frame) -> bool {
+    inside_by(geo, f, 0.5)
+}
+
+fn inside_by(geo: &Geometry, f: &Frame, over: f64) -> bool {
     let a = f.angle.to_radians();
     let (c, s) = (a.cos(), a.sin());
     [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter().all(|&(u, v)| {
         let x = f.cx + c * u * f.hw - s * v * f.hh;
         let y = f.cy + s * u * f.hw + c * v * f.hh;
-        x >= -0.5 && y >= -0.5 && x <= geo.ow + 0.5 && y <= geo.oh + 0.5
+        x >= -over && y >= -over && x <= geo.ow + over && y <= geo.oh + over
     })
 }
 
@@ -106,17 +110,141 @@ pub fn flipped(geo: &Geometry, crop: Option<&Crop>) -> Crop {
     geo.to_crop(&fit_inside(geo, Frame { hw, hh, ..f }), Some(if aspect == Some(0.0) { 0.0 } else { r }))
 }
 
-/// A drag of the crop frame or one of its handles (3.x CropOverlay's drag).
+/// How near a corner or an edge a press takes hold of it, in points.
+const CORNER_REACH: f32 = 22.0;
+const EDGE_REACH: f32 = 12.0;
+/// The smallest crop, in points on the stage.
+const MIN_SIDE: f64 = 24.0;
+/// Rounding, in photo pixels.
+const EXACT: f64 = 1e-3;
+
+/// A drag of the photo behind the crop frame, or of one of the frame's handles.
 #[derive(Clone)]
 pub struct Drag {
     mode: &'static str,
     at: Pos2,
-    bx: Rect,
+    /// The crop, and how far the photo was moved, at the start.
+    from: Frame,
+    off: [f64; 2],
     /// The ratio the drag starts from (the photo's own unless set; 0 = free).
     ratio: f64,
     aspect: Option<f64>,
-    flipped: Option<f64>,
+    /// The ratio as it is now (a corner pulled past the diagonal turns it).
+    now: f64,
     moved: bool,
+}
+
+/// Where the crop's centre is from the middle of the turned photo, in photo pixels on screen axes.
+fn centre_in_view(geo: &Geometry, crop: Option<&Crop>) -> [f64; 2] {
+    let f = geo.frame(crop);
+    let (s, c) = f.angle.to_radians().sin_cos();
+    let (dx, dy) = (f.cx - geo.ow / 2.0, f.cy - geo.oh / 2.0);
+    [c * dx + s * dy, -s * dx + c * dy]
+}
+
+/// What a press here takes hold of: the nearest corner, an edge, or the photo inside the frame.
+fn grab_at(bx: Rect, p: Pos2) -> Option<&'static str> {
+    let corners = [("tl", bx.left_top()), ("tr", bx.right_top()), ("br", bx.right_bottom()), ("bl", bx.left_bottom())];
+    let near = corners.iter().map(|(m, c)| (*m, c.distance(p))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+    // A small crop keeps room in its middle for moving the photo; outside it the reach is full.
+    let inner = (bx.width().min(bx.height()) / 4.0).max(4.0);
+    let within = |reach: f32| if bx.contains(p) { reach.min(inner) } else { reach };
+    if near.1 <= within(CORNER_REACH) {
+        return Some(near.0);
+    }
+    let reach = within(EDGE_REACH);
+    let (over_x, over_y) = (bx.x_range().contains(p.x), bx.y_range().contains(p.y));
+    let edges = [("t", over_x, p.y - bx.top()), ("b", over_x, p.y - bx.bottom()), ("l", over_y, p.x - bx.left()), ("r", over_y, p.x - bx.right())];
+    if let Some(e) = edges.iter().filter(|e| e.1 && e.2.abs() <= reach).min_by(|a, b| a.2.abs().total_cmp(&b.2.abs())) {
+        return Some(e.0);
+    }
+    bx.contains(p).then_some("move")
+}
+
+/// The frame with its centre moved by (dx, dy) along its own axes, stopped at the photo's
+/// edges but still sliding along them.
+fn slid(geo: &Geometry, f: &Frame, dx: f64, dy: f64) -> Frame {
+    let (s, c) = f.angle.to_radians().sin_cos();
+    let ex = c.abs() * f.hw + s.abs() * f.hh;
+    let ey = s.abs() * f.hw + c.abs() * f.hh;
+    let keep = |x: f64, e: f64, size: f64| if e * 2.0 >= size { size / 2.0 } else { x.clamp(e, size - e) };
+    Frame { cx: keep(f.cx + c * dx - s * dy, ex, geo.ow), cy: keep(f.cy + s * dx + c * dy, ey, geo.oh), ..*f }
+}
+
+/// A frame a drag can start from: right inside the photo (a crop from elsewhere can reach a little past it).
+fn drag_from(geo: &Geometry, f: &Frame) -> Frame {
+    let mut g = if inside(geo, f) { *f } else { fit_inside(geo, *f) };
+    for _ in 0..100 {
+        g = slid(geo, &g, 0.0, 0.0);
+        if inside_by(geo, &g, EXACT) {
+            break;
+        }
+        g.hw *= 0.9999;
+        g.hh *= 0.9999;
+    }
+    g
+}
+
+/// A frame of this size whose side or corner opposite the handle stays where `f` has it.
+fn anchored(f: &Frame, mode: &str, w: f64, h: f64) -> Frame {
+    let (s, c) = f.angle.to_radians().sin_cos();
+    let mx = (w / 2.0 - f.hw) * if mode.contains('l') { -1.0 } else { 1.0 };
+    let my = (h / 2.0 - f.hh) * if mode.contains('t') { -1.0 } else { 1.0 };
+    Frame { cx: f.cx + c * mx - s * my, cy: f.cy + s * mx + c * my, hw: w / 2.0, hh: h / 2.0, angle: f.angle }
+}
+
+/// The furthest a size can go from `a` (inside the photo) towards `b` and stay inside.
+fn furthest(geo: &Geometry, f: &Frame, mode: &str, a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let at = |t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+    let fits = |(w, h): (f64, f64)| inside_by(geo, &anchored(f, mode, w, h), EXACT);
+    if fits(b) {
+        return b;
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..32 {
+        let t = (lo + hi) / 2.0;
+        if fits(at(t)) {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    at(lo)
+}
+
+/// A handle dragged by `d` photo pixels along the frame's axes, from `f`. `cur`: the crop as
+/// it is now; `ratio`: 0 when free; `now`: the locked ratio as turned so far. At the photo's
+/// edge the frame stops there and goes on following the pointer along it.
+#[allow(clippy::too_many_arguments)]
+fn sized(geo: &Geometry, f: &Frame, cur: &Frame, mode: &str, d: [f64; 2], ratio: f64, now: &mut f64, min: f64) -> Frame {
+    let (w0, h0) = (2.0 * f.hw, 2.0 * f.hh);
+    let min = min.min(w0).min(h0);
+    let w = w0 + if mode.contains('l') { -d[0] } else if mode.contains('r') { d[0] } else { 0.0 };
+    let h = h0 + if mode.contains('t') { -d[1] } else if mode.contains('b') { d[1] } else { 0.0 };
+    let (w, h) = (w.max(min), h.max(min));
+    if ratio == 0.0 {
+        let a = (2.0 * cur.hw, 2.0 * cur.hh);
+        let a = if inside_by(geo, &anchored(f, mode, a.0, a.1), EXACT) { a } else { (min, min) };
+        let (w, _) = furthest(geo, f, mode, a, (w, a.1));
+        let (w, h) = furthest(geo, f, mode, (w, a.1), (w, h));
+        return anchored(f, mode, w, h);
+    }
+    let corner = mode.len() == 2;
+    // Like Lightroom: a corner pulled past the diagonal turns a locked ratio between landscape
+    // and portrait. Well past it, so it doesn't flicker between the two on the way.
+    if corner && (ratio - 1.0).abs() > 1e-3 && (if *now < 1.0 { w > h * 1.15 } else { h > w * 1.15 }) {
+        *now = 1.0 / *now;
+    }
+    let r = *now;
+    let w = match mode {
+        "t" | "b" => h * r,
+        "l" | "r" => w,
+        // The size on the ratio nearest the pointer.
+        _ => (w * r + h) / (r * r + 1.0) * r,
+    };
+    let least = min.max(min * r);
+    let (w, h) = furthest(geo, f, mode, (least, least / r), (w.max(least), w.max(least) / r));
+    anchored(f, mode, w, h)
 }
 
 fn cursor(mode: &str) -> egui::CursorIcon {
@@ -138,6 +266,7 @@ impl Develop {
         }
         self.crop_mode = !self.crop_mode;
         self.crop_drag = None;
+        self.crop_off = [0.0; 2];
         if self.crop_mode {
             self.mk.sel = None;
             self.zoom = None;
@@ -159,137 +288,92 @@ impl Develop {
         self.change(move |s| s.crop = c, true);
     }
 
-    /// The crop frame on the stage: the shade outside it, the frame with its
-    /// thirds and its eight handles. `k`: screen points per oriented pixel of the
-    /// view `v` (the whole photo turned), centred on `rect`. True while in use.
-    pub(super) fn crop_overlay(&mut self, ui: &Ui, rect: Rect, geo: &Geometry, v: &Frame, k: f64, overlay: &str) -> bool {
+    /// Works the crop frame on the stage: a drag inside it moves the photo behind it (the
+    /// frame stays put, as in Lightroom), a corner or an edge sizes it. `k`: screen points per
+    /// photo pixel of the view `v` (the whole photo turned), centred on `rect` plus `crop_off`.
+    /// True while in use.
+    pub(super) fn crop_input(&mut self, ui: &Ui, rect: Rect, geo: &Geometry, v: &Frame, k: f64) -> bool {
         let Some(o) = &self.open else { return false };
         let crop = o.s.crop;
         let f = geo.frame(crop.as_ref());
-        let a = v.angle.to_radians();
-        let (c, s) = (a.cos(), a.sin());
-        let (w2, h2) = (rect.center().x as f64, rect.center().y as f64);
-        let to_screen = |x: f64, y: f64| {
-            let (dx, dy) = (x - v.cx, y - v.cy);
-            Pos2::new(((c * dx + s * dy) * k + w2) as f32, ((-s * dx + c * dy) * k + h2) as f32)
-        };
-        let from_screen = |p: Pos2| {
-            let (dx, dy) = ((p.x as f64 - w2) / k, (p.y as f64 - h2) / k);
-            (v.cx + c * dx - s * dy, v.cy + s * dx + c * dy)
-        };
-        let ctr = to_screen(f.cx, f.cy);
+        let at = centre_in_view(geo, crop.as_ref());
+        let ctr = rect.center() + egui::vec2(((at[0] + self.crop_off[0]) * k) as f32, ((at[1] + self.crop_off[1]) * k) as f32);
         let bx = Rect::from_center_size(ctr, egui::vec2((2.0 * f.hw * k) as f32, (2.0 * f.hh * k) as f32));
 
-        // The frame moves; its handles size it (the handles on top).
-        let id = ui.scope_id().with("crop");
-        let body = ui.interact(bx, id.with("box"), Sense::drag());
-        let mut used: Option<(&'static str, egui::Response)> = None;
-        if body.hovered() || body.dragged() || body.drag_started() || body.drag_stopped() {
-            used = Some(("move", body.clone()));
+        #[cfg(test)]
+        {
+            self.crop_box = Some(bx);
         }
-        let corner_at = |h: &str| -> Pos2 {
-            let x = if h.contains('l') { bx.left() } else if h.contains('r') { bx.right() } else { bx.center().x };
-            let y = if h.contains('t') { bx.top() } else if h.contains('b') { bx.bottom() } else { bx.center().y };
-            Pos2::new(x, y)
-        };
-        for h in HANDLES {
-            let r = ui.interact(Rect::from_center_size(corner_at(h), egui::vec2(16.0, 16.0)), id.with(h), Sense::drag());
-            if r.hovered() || r.dragged() || r.drag_started() || r.drag_stopped() {
-                used = Some((h, r));
+        // One area for all of it: what a press takes hold of is decided once and held until
+        // the button is let go, wherever the pointer and the frame go meanwhile.
+        let r = ui.interact(rect, ui.scope_id().with("crop"), Sense::drag());
+        let (down, origin, pointer) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.interact_pos()));
+        let hover = r.hover_pos().and_then(|p| grab_at(bx, p));
+        if self.crop_drag.is_none() && r.drag_started_by(egui::PointerButton::Primary) {
+            if let Some((mode, at)) = origin.and_then(|p| Some((grab_at(bx, p)?, p))) {
+                let aspect = crop.and_then(|c| c.aspect);
+                let ratio = aspect.unwrap_or(geo.ow / geo.oh);
+                let from = drag_from(geo, &f);
+                self.crop_drag = Some(Drag { mode, at, from, off: self.crop_off, ratio, aspect, now: ratio, moved: false });
             }
         }
-        if let Some(d) = &self.crop_drag {
-            ui.ctx().set_cursor_icon(cursor(d.mode));
-        } else if let Some((m, _)) = &used {
+        if let Some(m) = self.crop_drag.as_ref().map(|d| d.mode).or(hover) {
             ui.ctx().set_cursor_icon(cursor(m));
         }
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        if let Some((mode, r)) = &used {
-            if r.drag_started() {
-                let aspect = crop.and_then(|c| c.aspect);
-                let ratio = match aspect {
-                    Some(a) => a,
-                    None => geo.ow / geo.oh,
+        if let (Some(mut d), Some(p)) = (self.crop_drag.clone(), pointer) {
+            let by = [(p.x - d.at.x) as f64 / k, (p.y - d.at.y) as f64 / k];
+            if d.moved || by != [0.0, 0.0] {
+                let next = if d.mode == "move" {
+                    slid(geo, &d.from, -by[0], -by[1])
+                } else {
+                    sized(geo, &d.from, &f, d.mode, by, d.ratio, &mut d.now, MIN_SIDE / k)
                 };
-                let at = ui.input(|i| i.pointer.press_origin()).or(pointer).unwrap_or(bx.center());
-                self.crop_drag = Some(Drag { mode, at, bx, ratio, aspect, flipped: None, moved: false });
+                let c = geo.to_crop(&next, if d.now != d.ratio { Some(d.now) } else { d.aspect });
+                d.moved = true;
+                // The picture on the stage is the whole photo: it needs no drawing again
+                // until the drag is over, only to be put in another place.
+                let dirty = self.dirty;
+                self.change(move |s| s.crop = Some(c), false);
+                self.dirty = dirty;
+                if d.mode == "move" {
+                    let (was, now) = (centre_in_view(geo, Some(&geo.to_crop(&d.from, None))), centre_in_view(geo, Some(&c)));
+                    self.crop_off = [d.off[0] + was[0] - now[0], d.off[1] + was[1] - now[1]];
+                }
+                self.crop_drag = Some(d);
             }
         }
-        let released = used.as_ref().is_some_and(|(_, r)| r.drag_stopped()) || (self.crop_drag.is_some() && !ui.input(|i| i.pointer.any_down()));
-        if let (Some(d), Some(p)) = (self.crop_drag.as_mut(), pointer) {
-            let (dx, dy) = (p.x - d.at.x, p.y - d.at.y);
-            let (mut left, mut top, mut width, mut height) = (d.bx.left(), d.bx.top(), d.bx.width(), d.bx.height());
-            let mut ok = true;
-            if d.mode == "move" {
-                left += dx;
-                top += dy;
-            } else {
-                if d.mode.contains('l') {
-                    left += dx;
-                    width -= dx;
-                }
-                if d.mode.contains('r') {
-                    width += dx;
-                }
-                if d.mode.contains('t') {
-                    top += dy;
-                    height -= dy;
-                }
-                if d.mode.contains('b') {
-                    height += dy;
-                }
-                if width < 24.0 || height < 24.0 {
-                    ok = false;
-                }
-                let mut ratio = d.ratio as f32;
-                let corner = d.mode.len() == 2;
-                // Like Lightroom: a corner pulled past the diagonal turns a locked
-                // ratio between landscape and portrait.
-                if ratio != 0.0 && corner && (ratio - 1.0).abs() > 1e-3 && (height > width) != (ratio < 1.0) {
-                    ratio = 1.0 / ratio;
-                }
-                if ratio != 0.0 {
-                    // Keep the ratio from the side the pointer leads, anchored on the opposite side.
-                    if d.mode == "t" || d.mode == "b" || (corner && ratio < 1.0) {
-                        width = height * ratio;
-                    } else {
-                        height = width / ratio;
-                    }
-                    if d.mode.contains('l') {
-                        left = d.bx.left() + d.bx.width() - width;
-                    }
-                    if d.mode.contains('t') {
-                        top = d.bx.top() + d.bx.height() - height;
-                    }
-                }
-                d.flipped = if (ratio as f64 - d.ratio).abs() > 1e-9 { Some(ratio as f64) } else { None };
-            }
-            if ok && (dx != 0.0 || dy != 0.0) {
-                let (ncx, ncy) = from_screen(Pos2::new(left + width / 2.0, top + height / 2.0));
-                let next = Frame { cx: ncx, cy: ncy, hw: width as f64 / 2.0 / k, hh: height as f64 / 2.0 / k, angle: f.angle };
-                if inside(geo, &next) {
-                    let c = geo.to_crop(&next, d.flipped.or(d.aspect));
-                    d.moved = true;
-                    self.change(move |s| s.crop = Some(c), false);
+        if !down && self.crop_drag.take().is_some_and(|d| d.moved) {
+            self.change(|_| {}, true);
+        }
+        // A frame that ends up past the stage's edge (sized there, a new ratio, a smaller
+        // window) comes back into view, the photo with it.
+        if !ui.input(|i| i.pointer.any_down()) {
+            let crop = self.open.as_ref().and_then(|o| o.s.crop);
+            let (f, at) = (geo.frame(crop.as_ref()), centre_in_view(geo, crop.as_ref()));
+            let ease = 1.0 - (-14.0 * ui.input(|i| i.stable_dt).min(0.05) as f64).exp();
+            for (i, (stage, whole, half)) in [(rect.width(), v.hw, f.hw), (rect.height(), v.hh, f.hh)].into_iter().enumerate() {
+                let stage = stage as f64 / 2.0 / k;
+                let reach = ((stage - 28.0 / k).max(whole.min(stage)) - half).max(0.0);
+                let c = at[i] + self.crop_off[i];
+                let left = c.clamp(-reach, reach) - c;
+                if left.abs() * k > 0.5 {
+                    self.crop_off[i] += left * ease;
+                    ui.ctx().request_repaint();
+                } else {
+                    self.crop_off[i] += left;
                 }
             }
         }
-        if released {
-            if self.crop_drag.take().is_some_and(|d| d.moved) {
-                self.change(|_| {}, true);
-            }
-        }
-
-        used.is_some() || self.crop_drag.is_some()
+        hover.is_some() || self.crop_drag.is_some()
     }
 
-    /// The crop frame drawn over the photo, from the settings as they are now.
-    pub(super) fn crop_paint(&self, ui: &Ui, rect: Rect, geo: &Geometry, v: &Frame, k: f64, overlay: &str) {
+    /// The crop frame drawn over the photo (its middle at `mid`), from the settings as they are now.
+    pub(super) fn crop_paint(&self, ui: &Ui, rect: Rect, mid: Pos2, geo: &Geometry, v: &Frame, k: f64, overlay: &str) {
         let Some(o) = &self.open else { return };
         let f = geo.frame(o.s.crop.as_ref());
         let a = v.angle.to_radians();
         let (c, s) = (a.cos(), a.sin());
-        let (w2, h2) = (rect.center().x as f64, rect.center().y as f64);
+        let (w2, h2) = (mid.x as f64, mid.y as f64);
         let (dx, dy) = (f.cx - v.cx, f.cy - v.cy);
         let ctr = Pos2::new(((c * dx + s * dy) * k + w2) as f32, ((-s * dx + c * dy) * k + h2) as f32);
         let bx = Rect::from_center_size(ctr, egui::vec2((2.0 * f.hw * k) as f32, (2.0 * f.hh * k) as f32));
@@ -360,6 +444,9 @@ impl Develop {
                 });
                 if let Some(Change { value, done }) = panels::slider(ui, "crop-angle", "Angle", f.angle, -45.0, 45.0, 0.0, 0.01, 2, false, true) {
                     let c = with_angle(&geo, crop.as_ref(), value);
+                    // The photo turns behind the frame, which stays where it is.
+                    let (was, now) = (centre_in_view(&geo, crop.as_ref()), centre_in_view(&geo, Some(&c)));
+                    self.crop_off = [self.crop_off[0] + was[0] - now[0], self.crop_off[1] + was[1] - now[1]];
                     self.change(move |s| s.crop = Some(c), done);
                 }
                 let mut on = constrain;
@@ -423,5 +510,83 @@ impl Develop {
         if s.constrain_crop && TRANSFORM_KEYS.contains(&key) {
             s.crop = constrained_crop(geo, s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn geo() -> Geometry {
+        Geometry::new(6000.0, 4000.0, 1, None)
+    }
+    fn frame(cx: f64, cy: f64, hw: f64, hh: f64, angle: f64) -> Frame {
+        Frame { cx, cy, hw, hh, angle }
+    }
+
+    #[test]
+    fn the_photo_stops_at_its_edge_and_slides_along_it() {
+        let f = slid(&geo(), &frame(3000.0, 2000.0, 1000.0, 800.0, 0.0), 9000.0, 300.0);
+        assert_eq!((f.cx, f.cy), (5000.0, 2300.0));
+        let f = slid(&geo(), &frame(3000.0, 2000.0, 1000.0, 800.0, 12.0), -9000.0, 40.0);
+        assert!(inside(&geo(), &f) && f.cx < 1500.0, "{f:?}");
+    }
+
+    #[test]
+    fn a_free_corner_past_one_edge_still_follows_the_other_way() {
+        let f = frame(4500.0, 2000.0, 1000.0, 1000.0, 0.0);
+        let n = sized(&geo(), &f, &f, "br", [2000.0, 500.0], 0.0, &mut 0.0, 100.0);
+        assert!((n.cx + n.hw - 6000.0).abs() < 1.0 && (n.cy + n.hh - 3500.0).abs() < 1.0, "{n:?}");
+        // The opposite corner hasn't moved.
+        assert!((n.cx - n.hw - 3500.0).abs() < 1e-6 && (n.cy - n.hh - 1000.0).abs() < 1e-6, "{n:?}");
+    }
+
+    #[test]
+    fn a_locked_corner_keeps_its_ratio_up_to_the_edge() {
+        for angle in [0.0, 7.0] {
+            let f = frame(3000.0, 2000.0, 900.0, 600.0, angle);
+            let n = sized(&geo(), &f, &f, "tr", [9000.0, -6000.0], 1.5, &mut 1.5, 100.0);
+            assert!(inside_by(&geo(), &n, 0.01) && (n.hw / n.hh - 1.5).abs() < 1e-9 && n.hw > 1200.0, "{n:?}");
+            // Up and down moves a corner too, not only sideways.
+            let n = sized(&geo(), &f, &f, "br", [0.0, 100.0], 1.5, &mut 1.5, 100.0);
+            assert!(n.hh > f.hh, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_crop_from_elsewhere_can_be_sized() {
+        // Over the edge by less than a pixel, as other apps round.
+        for angle in [0.0, 3.0] {
+            let f = geo().frame(Some(&with_angle(&geo(), None, angle)));
+            let f = drag_from(&geo(), &Frame { cx: f.cx + 0.4, hw: f.hw + 0.3, ..f });
+            let n = sized(&geo(), &f, &f, "br", [-600.0, -400.0], 1.5, &mut 1.5, 100.0);
+            assert!((n.hw - f.hw + 300.0).abs() < 2.0, "{f:?} {n:?}");
+        }
+    }
+
+    #[test]
+    fn the_ratio_turns_once_not_back_and_forth() {
+        let f = frame(3000.0, 2000.0, 900.0, 600.0, 0.0);
+        let (mut now, mut turns) = (1.5, 0);
+        for i in 0..400 {
+            let was = now;
+            // In from the right, trembling by a few pixels.
+            let _ = sized(&geo(), &f, &f, "br", [-3.0 * i as f64 + (i % 3) as f64 * 8.0, 0.0], 1.5, &mut now, 100.0);
+            turns += (was != now) as i32;
+        }
+        assert_eq!((turns, now), (1, 1.0 / 1.5));
+    }
+
+    #[test]
+    fn a_press_near_a_corner_takes_the_corner() {
+        let bx = Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(700.0, 500.0));
+        assert_eq!(grab_at(bx, Pos2::new(88.0, 90.0)), Some("tl"));
+        assert_eq!(grab_at(bx, Pos2::new(714.0, 512.0)), Some("br"));
+        assert_eq!(grab_at(bx, Pos2::new(250.0, 95.0)), Some("t"));
+        assert_eq!(grab_at(bx, Pos2::new(400.0, 300.0)), Some("move"));
+        assert_eq!(grab_at(bx, Pos2::new(40.0, 300.0)), None);
+        // A tiny crop can still be moved.
+        let bx = Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(130.0, 130.0));
+        assert_eq!(grab_at(bx, Pos2::new(115.0, 115.0)), Some("move"));
     }
 }

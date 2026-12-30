@@ -14,7 +14,7 @@ use flightroom_engine::mood::Recipe;
 use flightroom_engine::params::Settings;
 use flightroom_engine::render::{self, Geometry, MaskView, Renderer, Source};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
@@ -223,6 +223,32 @@ pub struct Engine {
     pub rx: Receiver<Done>,
     /// Stops AI Denoise.
     pub cancel: Arc<AtomicBool>,
+    done: Sender<Done>,
+    ctx: egui::Context,
+    /// Counts the photos asked for: only the last one is opened.
+    asked: Arc<AtomicU64>,
+}
+
+/// How often a photo that must download first is tried before saying it can't be.
+const DOWNLOAD_TRIES: usize = 3;
+
+/// Reads the whole file, so it's on this computer (OneDrive's online-only files download as
+/// they're read) and in the system's cache when the engine opens it. False once `wanted` says stop.
+fn bring_here(path: &std::path::Path, wanted: &dyn Fn() -> bool) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        if !wanted() {
+            return Ok(false);
+        }
+        match f.read(&mut buf) {
+            Ok(0) => return Ok(true),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 struct Photo {
@@ -335,15 +361,61 @@ impl Engine {
         let (done, rx) = channel::<Done>();
         let cancel = Arc::new(AtomicBool::new(false));
         let (me, c) = (tx.clone(), cancel.clone());
+        let (said, window) = (done.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("develop".into())
             .spawn(move || run(jobs, me, done, ctx, ai, dirs, c))
             .expect("develop thread");
-        Engine { tx, rx, cancel }
+        Engine { tx, rx, cancel, done: said, ctx: window, asked: Default::default() }
     }
 
     pub fn send(&self, j: Job) {
         let _ = self.tx.send(j);
+    }
+
+    /// Opens a photo once its files are on this computer. They're read on a thread of their
+    /// own first: one that's still downloading from OneDrive takes as long as it takes, and
+    /// the engine stays free to open any other photo meanwhile.
+    pub fn open(&self, id: String, path: PathBuf, sidecar: PathBuf) {
+        use flightroom_core::catalog::cloud_only;
+        let n = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, done, ctx, asked) = (self.tx.clone(), self.done.clone(), self.ctx.clone(), self.asked.clone());
+        let read = move || {
+            let wanted = || asked.load(Ordering::SeqCst) == n;
+            if cloud_only(&path) || cloud_only(&sidecar) {
+                // Going past it with the arrow keys doesn't start its download.
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            let mut tries = 0;
+            let xmp = loop {
+                if !wanted() {
+                    return;
+                }
+                let r = match bring_here(&path, &wanted) {
+                    Ok(false) => return,
+                    // Any other trouble with the file: the engine says what's the matter with it.
+                    Err(e) if cloud_only(&path) => Err(e.to_string()),
+                    _ => flightroom_core::library::open_sidecar(&sidecar),
+                };
+                tries += 1;
+                match r {
+                    Ok(x) => break x,
+                    Err(_) if tries < DOWNLOAD_TRIES => std::thread::sleep(std::time::Duration::from_secs(2)),
+                    Err(e) => {
+                        if wanted() {
+                            let err = format!("This photo is only online and couldn't be downloaded ({e}).\nCheck OneDrive and the internet connection, then click here to try again.");
+                            let _ = done.send(Done::Failed { id, err });
+                            ctx.request_repaint();
+                        }
+                        return;
+                    }
+                }
+            };
+            if wanted() {
+                let _ = tx.send(Job::Open { id, path, sidecar: xmp });
+            }
+        };
+        std::thread::Builder::new().name("open photo".into()).spawn(read).expect("open thread");
     }
 }
 
@@ -1089,7 +1161,7 @@ pub fn export_batch(items: Vec<ExportItem>, opts: ExportOpts, cancel: Arc<Atomic
 fn export_one(ren: &mut Renderer, max_tex: u32, it: &ExportItem, o: &ExportOpts, dirs: &DenoiseDirs, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<PathBuf, String> {
     let p = &it.photo;
     let file = p.raw.clone().unwrap_or_else(|| flightroom_core::library::photo_file(&p.id).to_string());
-    let sidecar = flightroom_core::library::read_sidecar(std::path::Path::new(&p.sidecar)).ok().flatten();
+    let sidecar = flightroom_core::library::open_sidecar(std::path::Path::new(&p.sidecar))?;
     let (mut ph, opened) = open_photo(ren, &p.id, std::path::Path::new(&file), sidecar.as_deref(), dirs)?;
     flightroom_engine::raster::set_document(ph.raw.psd.is_some().then(|| std::path::PathBuf::from(&file)));
     if let Some(pr) = opened.problem.filter(|_| it.settings.is_none()) {

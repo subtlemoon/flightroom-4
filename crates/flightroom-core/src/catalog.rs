@@ -85,25 +85,29 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Files Windows keeps only in the cloud (OneDrive "online-only"): reading one downloads it.
+/// Files Windows keeps only in the cloud (OneDrive "online-only"): reading one downloads it,
+/// and the read waits until it has. Cheap to ask: it never downloads anything.
 #[cfg(windows)]
-fn cloud_only(p: &Path) -> bool {
+pub fn cloud_only(p: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const OFFLINE: u32 = 0x1000;
     const RECALL_ON_OPEN: u32 = 0x40000;
     const RECALL_ON_DATA_ACCESS: u32 = 0x400000;
     fs::metadata(p).is_ok_and(|m| m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0)
 }
-/// The same on a Mac: files iCloud Drive keeps only online ("dataless").
+/// The same on a Mac: files OneDrive or iCloud Drive keeps only online ("dataless").
 #[cfg(target_os = "macos")]
-fn cloud_only(p: &Path) -> bool {
+pub fn cloud_only(p: &Path) -> bool {
     use std::os::macos::fs::MetadataExt;
     const SF_DATALESS: u32 = 0x4000_0000;
     fs::metadata(p).is_ok_and(|m| m.st_flags() & SF_DATALESS != 0)
 }
+/// Elsewhere (development): a file with a ".online-only" marker beside it stands in for one.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn cloud_only(_: &Path) -> bool {
-    false
+pub fn cloud_only(p: &Path) -> bool {
+    let mut m = p.as_os_str().to_owned();
+    m.push(".online-only");
+    Path::new(&m).exists()
 }
 
 pub fn shot_of(info: &lib::PhotoInfo) -> Shot {
@@ -126,7 +130,8 @@ fn index_folder(photos: &Photos, folder: &Path, subfolders: bool, old: &HashMap<
     use rayon::prelude::*;
     let found = library::scan_photos(folder, subfolders)?;
     let root = folder.to_string_lossy().to_string();
-    Ok(found
+    // On the file threads: a slow drive must not hold up the threads photos are developed on.
+    Ok(library::file_pool().install(|| found
         .into_par_iter()
         .map(|p| {
             let file = clean(photo_file(&p.id));
@@ -138,7 +143,7 @@ fn index_folder(photos: &Photos, folder: &Path, subfolders: bool, old: &HashMap<
             };
             Entry { photo: p, folder: root.clone(), shot, cloud }
         })
-        .collect())
+        .collect()))
 }
 
 /// Adds folders (or reads them again; none: every folder). `progress(folder, done, total)`.
