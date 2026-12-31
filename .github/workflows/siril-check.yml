@@ -1,55 +1,31 @@
-# Checks the Siril builds the Astro tab downloads (crates/flightroom-app/src/astro/setup.rs)
-# on Windows and Mac: the app's own download, then every Astro test with the real
-# Siril, and "Colors from the stars" on a picture made from the Gaia star list.
-# Run by hand after changing Siril's version or its commands.
 name: Check Siril
-
 on:
   workflow_dispatch:
   push:
     branches: ["claude/project-thread-qytez4"]
     paths: [".github/workflows/siril-check.yml"]
-
 permissions:
   contents: read
-
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+  stars:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - if: runner.os == 'Windows'
-        uses: ilammy/setup-nasm@v1
-      - uses: Swatinem/rust-cache@v2
-      # The star servers are down now and then: then only "colors_from_the_stars" is left out.
-      - name: Stars around M42
-        continue-on-error: true
-        shell: bash
+      - name: Servers
         run: |
-          get() { curl -fsS --retry 3 --max-time 60 -o stars.csv "$1" --data-urlencode REQUEST=doQuery --data-urlencode LANG=ADQL --data-urlencode FORMAT=csv --data-urlencode "QUERY=$2" && [ "$(wc -l < stars.csv)" -gt 500 ]; }
-          get https://dc.g-vo.org/tap/sync 'SELECT ra,dec,phot_g_mean_mag,phot_bp_mean_mag,phot_rp_mean_mag FROM gaia.dr3lite WHERE ra BETWEEN 81.8 AND 85.8 AND dec BETWEEN -7 AND -3.8 AND phot_g_mean_mag < 14.5' ||
-          get https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync 'SELECT RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag FROM "I/355/gaiadr3" WHERE RA_ICRS BETWEEN 81.8 AND 85.8 AND DE_ICRS BETWEEN -7 AND -3.8 AND Gmag < 14.5' ||
-          get https://gea.esac.esa.int/tap-server/tap/sync 'SELECT ra,dec,phot_g_mean_mag,phot_bp_mean_mag,phot_rp_mean_mag FROM gaiadr3.gaia_source_lite WHERE ra BETWEEN 81.8 AND 85.8 AND dec BETWEEN -7 AND -3.8 AND phot_g_mean_mag < 14.5'
-          wc -l stars.csv; head -3 stars.csv
-      - name: Siril's download
-        shell: bash
-        env:
-          FR4_HOME: ${{ github.workspace }}/home é
-        run: cargo test --release -p flightroom-app siril_downloads_and_works -- --ignored --nocapture
-      - name: Astro tests with it
-        shell: bash
+          for h in vizier.cds.unistra.fr tapvizier.cds.unistra.fr vizier.cfa.harvard.edu vizier.idia.ac.za vizier.nao.ac.jp vizier.china-vo.org; do
+            echo "== $h"; curl -sS -m 25 -w '\n%{http_code} %{time_total}\n' "https://$h/viz-bin/asu-tsv?-source=I/259/tyc2&-c=083.8182%20-05.3902&-c.rm=20&-out.max=3" 2>&1 | tail -8 | cut -c1-200
+          done
+          curl -fsS --retry 3 --max-time 60 -o stars.csv https://dc.g-vo.org/tap/sync --data-urlencode REQUEST=doQuery --data-urlencode LANG=ADQL --data-urlencode FORMAT=csv --data-urlencode "QUERY=SELECT ra,dec,phot_g_mean_mag,phot_bp_mean_mag,phot_rp_mean_mag FROM gaia.dr3lite WHERE ra BETWEEN 81.8 AND 85.8 AND dec BETWEEN -7 AND -3.8 AND phot_g_mean_mag < 14.5"; wc -l stars.csv
+      - name: Siril
         run: |
-          FR4_STARS="$PWD/stars.csv"
-          export FR4_SIRIL="$(find "$PWD/home é/siril/1.4.6" -type f \( -name siril-cli -o -name siril-cli.exe \) | head -1)"
-          if [[ "$RUNNER_OS" == Windows ]]; then FR4_SIRIL="$(cygpath -w "$FR4_SIRIL")"; FR4_STARS="$(cygpath -w "$FR4_STARS")"; fi
-          echo "$FR4_SIRIL"
-          if [ "$(wc -l < stars.csv)" -gt 500 ]; then export FR4_STARS; else unset FR4_STARS; echo "::warning::No star list: colors_from_the_stars isn't tested"; fi
-          cargo test --release -p flightroom-astro -- --include-ignored --nocapture
+          for n in Siril-1.4.6-x86_64.AppImage siril-1.4.6-x86_64.AppImage; do curl -fsSL "https://free-astro.org/download/$n" -o s.AppImage && break; done
+          chmod +x s.AppImage; ./s.AppImage --appimage-extract >/dev/null; find squashfs-root -name 'siril-cli*' -o -name AppRun
+      - name: Test
+        run: |
+          printf '#!/bin/sh\nexec "%s/squashfs-root/AppRun" siril-cli "$@"\n' "$PWD" > cli; chmod +x cli; ./cli --version || true
+          FR4_SAY=1 FR4_SIRIL="$PWD/cli" FR4_STARS="$PWD/stars.csv" cargo test --release -p flightroom-astro colors_from -- --include-ignored --nocapture

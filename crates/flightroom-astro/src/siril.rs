@@ -68,6 +68,10 @@ impl Siril {
             let mut out = std::io::BufReader::new(out);
             let mut line = Vec::new();
             while matches!(out.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+                #[cfg(test)]
+                if std::env::var_os("FR4_SAY").is_some() {
+                    eprintln!("  {}", String::from_utf8_lossy(&line).trim());
+                }
                 if tx.send(String::from_utf8_lossy(&line).trim().to_string()).is_err() {
                     break;
                 }
