@@ -304,7 +304,17 @@ impl Chain {
                     c.push(format!("save {k}"));
                 }
                 at(st.name, 0.0);
-                match s.run(&c, cancel, &mut |n| if let News::Part(p) = n { at(st.name, p) }) {
+                let mut said = s.run(&c, cancel, &mut |n| if let News::Part(p) = n { at(st.name, p) });
+                // The star server in Strasbourg is down now and then: Siril knows others
+                // (Harvard, Tokyo), and keeps to the one that answered.
+                for mirror in [1, 3] {
+                    if st.cmds[0].starts_with("platesolve") && said.as_ref().is_err_and(|e| e.contains("catalogue file")) {
+                        let mut again = vec![format!("set astrometry.vizier_mirror={mirror}"), format!("load {from}")];
+                        again.extend(c.iter().filter(|x| !x.starts_with("load ")).cloned());
+                        said = s.run(&again, cancel, &mut |n| if let News::Part(p) = n { at(st.name, p) });
+                    }
+                }
+                match said {
                     Ok(said) => {
                         loaded = true;
                         if is_auto(st) {

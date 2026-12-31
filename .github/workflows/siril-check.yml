@@ -35,8 +35,8 @@ jobs:
         shell: bash
         run: |
           get() { curl -fsS --retry 3 --max-time 60 -o stars.csv "$1" --data-urlencode REQUEST=doQuery --data-urlencode LANG=ADQL --data-urlencode FORMAT=csv --data-urlencode "QUERY=$2" && [ "$(wc -l < stars.csv)" -gt 500 ]; }
-          get https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync 'SELECT RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag FROM "I/355/gaiadr3" WHERE RA_ICRS BETWEEN 81.8 AND 85.8 AND DE_ICRS BETWEEN -7 AND -3.8 AND Gmag < 14.5' ||
           get https://dc.g-vo.org/tap/sync 'SELECT ra,dec,phot_g_mean_mag,phot_bp_mean_mag,phot_rp_mean_mag FROM gaia.dr3lite WHERE ra BETWEEN 81.8 AND 85.8 AND dec BETWEEN -7 AND -3.8 AND phot_g_mean_mag < 14.5' ||
+          get https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync 'SELECT RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag FROM "I/355/gaiadr3" WHERE RA_ICRS BETWEEN 81.8 AND 85.8 AND DE_ICRS BETWEEN -7 AND -3.8 AND Gmag < 14.5' ||
           get https://gea.esac.esa.int/tap-server/tap/sync 'SELECT ra,dec,phot_g_mean_mag,phot_bp_mean_mag,phot_rp_mean_mag FROM gaiadr3.gaia_source_lite WHERE ra BETWEEN 81.8 AND 85.8 AND dec BETWEEN -7 AND -3.8 AND phot_g_mean_mag < 14.5'
           wc -l stars.csv; head -3 stars.csv
       - name: Siril's download

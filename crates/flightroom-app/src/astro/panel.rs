@@ -514,8 +514,8 @@ fn why_left(step: &str, why: &str) -> String {
     };
     let because = if step == "Sharpening" && (l.contains("star") || l.contains("psf")) {
         "Siril didn't find enough clear stars to measure the blur.".into()
-    } else if l.contains("network") || l.contains("curl") || l.contains("server") || l.contains("fetch") || l.contains("download") {
-        "The star catalog couldn't be reached: check the internet connection.".into()
+    } else if l.contains("network") || l.contains("curl") || l.contains("server") || l.contains("fetch") || l.contains("download") || l.contains("create catalogue file") {
+        "The star catalog couldn't be reached. Check the internet connection, or try again later: its server is sometimes down.".into()
     } else if l.contains("focal") || l.contains("pixel") {
         "Fill in the focal length and pixel size.".into()
     } else if step == "Matching the star catalog" {
