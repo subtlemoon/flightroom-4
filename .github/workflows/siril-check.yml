@@ -17,9 +17,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Servers
         run: |
-          asu() { curl -fsS --max-time 100 "https://$1/viz-bin/asu-tsv?-source=I/355/gaiadr3&-c=083.8182%20-05.3902&-c.bm=230x190&Gmag=%3C14.5&-out=RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag&-out.max=20000" | awk -F'\t' 'BEGIN{print "ra,dec,g,bp,rp"} $1+0>1{gsub(/ /,""); print $1","$2","$3","$4","$5}' > stars.csv; [ "$(wc -l < stars.csv)" -gt 500 ]; }
-          asu vizier.china-vo.org || asu vizier.idia.ac.za
-          wc -l stars.csv; head -3 stars.csv
+          asu() { curl -sS --max-time 100 "https://$1/viz-bin/asu-tsv?-source=I/355/gaiadr3&-c=083.8182%20-05.3902&-c.rm=110&Gmag=%3C$2&-out=RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag&-out.max=20000" -o r.tsv -w "%{http_code} %{time_total}\n"; ls -l r.tsv; grep -v '^#' r.tsv | head -5 | cat -A | cut -c1-200; awk -F'\t' 'BEGIN{print "ra,dec,g,bp,rp"} $1+0>1{gsub(/ /,""); gsub(/\t/,","); print}' r.tsv > stars.csv; wc -l stars.csv; [ "$(wc -l < stars.csv)" -gt 500 ]; }
+          asu vizier.china-vo.org 13.5 || asu vizier.idia.ac.za 13.5 || asu vizier.china-vo.org 12
+          head -3 stars.csv
       - name: Siril
         run: |
           for n in Siril-1.4.6-x86_64.AppImage siril-1.4.6-x86_64.AppImage; do curl -fsSL "https://free-astro.org/download/$n" -o s.AppImage && break; done
