@@ -144,7 +144,9 @@ impl Steps {
             if self.pixel > 0.0 {
                 p += &format!(" -pixelsize={}", num(self.pixel));
             }
-            add("Matching the star catalog", vec![p, "pcc".into()], true, true);
+            // Gaia: with its usual list (NOMAD), Siril 1.4.6 leaves out the stars' own colors
+            // and takes them all for blue ones of 10,000 K.
+            add("Matching the star catalog", vec![p, "pcc -catalog=gaia".into()], true, true);
         }
         if self.sharpen > 0 {
             add("Sharpening", vec!["makepsf stars".into(), format!("rl -iters={} -tv -alpha=3000", self.sharpen)], true, true);
@@ -430,7 +432,7 @@ mod tests {
         let s = Steps { stars: true, ..Steps::default() };
         assert_eq!(c(&s), "autostretch -2.8 0.2");
         let s = Steps { target: "M42".into(), ra: 83.81817, dec: -5.390222, focal: 200.0, ..s };
-        assert_eq!(c(&s), "platesolve 83.81817,-5.390222 -noflip -focal=200; pcc; autostretch -linked -2.8 0.2");
+        assert_eq!(c(&s), "platesolve 83.81817,-5.390222 -noflip -focal=200; pcc -catalog=gaia; autostretch -linked -2.8 0.2");
         let s = Steps { stretch: "levels".into(), low: 0.01, lift: 33.0, banding: 25.0, banding_vert: true, ..Steps::default() };
         assert_eq!(c(&s), "fixbanding 1 1 -vertical; mtf 0.01 0.05 1");
         let s = Steps { stretch: "ghs".into(), lp: 0.5, ..Steps::default() };
@@ -456,7 +458,7 @@ mod tests {
     }
 
     /// Finds a picture made from a real star list in the sky and gives the stars their
-    /// colors back. FR4_STARS=<csv of ra,dec,g,bp,rp around M42>, and the internet.
+    /// colors back. Run by tools/check-star-colors.sh, which gives FR4_STARS and the lists.
     #[test]
     #[ignore]
     fn colors_from_the_stars() {
@@ -528,7 +530,7 @@ mod tests {
             };
             let (a, b) = (of(&s.dir.join(format!("{base}.fit"))), of(&f));
             eprintln!("{base}: red and blue against green {a:?} -> {b:?}, {} stars like the Sun, {:?}", suns.len(), t.elapsed());
-            assert!(b[0] > a[0] * 1.3 && b[1] > a[1] * 1.1, "the cast is still there");
+            assert!(b.iter().all(|v| (v - 1.0).abs() < 0.2), "stars like the Sun should be white");
         }
     }
 

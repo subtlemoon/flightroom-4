@@ -186,6 +186,6 @@ curl -fsSL https://github.com/subtlemoon/flightroom-4/releases/download/mac/inst
   photos (`open.rs`), turns the sliders into Siril commands (`steps.rs`). The nebula
   colors, the nebula brush and the star sliders are our own (`nebula.rs`, `stars.rs`).
 - `.github/workflows/siril-check.yml` (by hand) tests the download and every
-  Siril step on Windows and Mac, and "Colors from the stars" on a Gaia star field.
+  Siril step on Windows and Mac, and "Colors from the stars" on a made-up star field.
 - Here: `FR4_SIRIL=<siril-cli> cargo test --release -p flightroom-astro -- --include-ignored`
   and the app's `astro_shots`.
