@@ -17,10 +17,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Servers
         run: |
-          for h in vizier.cds.unistra.fr tapvizier.cds.unistra.fr vizier.cfa.harvard.edu vizier.idia.ac.za vizier.nao.ac.jp vizier.china-vo.org; do
-            echo "== $h"; curl -sS -m 25 -w '\n%{http_code} %{time_total}\n' "https://$h/viz-bin/asu-tsv?-source=I/259/tyc2&-c=083.8182%20-05.3902&-c.rm=20&-out.max=3" 2>&1 | tail -8 | cut -c1-200
-          done
-          curl -fsS --retry 3 --max-time 60 -o stars.csv https://dc.g-vo.org/tap/sync --data-urlencode REQUEST=doQuery --data-urlencode LANG=ADQL --data-urlencode FORMAT=csv --data-urlencode "QUERY=SELECT ra,dec,phot_g_mean_mag,phot_bp_mean_mag,phot_rp_mean_mag FROM gaia.dr3lite WHERE ra BETWEEN 81.8 AND 85.8 AND dec BETWEEN -7 AND -3.8 AND phot_g_mean_mag < 14.5"; wc -l stars.csv
+          asu() { curl -fsS --max-time 100 "https://$1/viz-bin/asu-tsv?-source=I/355/gaiadr3&-c=083.8182%20-05.3902&-c.bm=230x190&Gmag=%3C14.5&-out=RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag&-out.max=20000" | awk -F'\t' 'BEGIN{print "ra,dec,g,bp,rp"} $1+0>1{gsub(/ /,""); print $1","$2","$3","$4","$5}' > stars.csv; [ "$(wc -l < stars.csv)" -gt 500 ]; }
+          asu vizier.china-vo.org || asu vizier.idia.ac.za
+          wc -l stars.csv; head -3 stars.csv
       - name: Siril
         run: |
           for n in Siril-1.4.6-x86_64.AppImage siril-1.4.6-x86_64.AppImage; do curl -fsSL "https://free-astro.org/download/$n" -o s.AppImage && break; done
