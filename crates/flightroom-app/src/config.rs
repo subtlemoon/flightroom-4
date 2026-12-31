@@ -116,6 +116,8 @@ pub struct Config {
     pub scope_open: bool,
     pub scope_space: String,
     pub scope_zoom: u32,
+    /// Astro's open sections.
+    pub astro_open: Vec<String>,
     /// Develop's left panel: Presets and Overlay open.
     pub presets_open: bool,
     /// The profile new photos start with (3.x flightroom-last-profile): the one last picked; "" = not set yet.
@@ -157,6 +159,7 @@ impl Default for Config {
             export_replace: false,
             dev_open: vec!["basic".into()],
             dev_solo: false,
+            astro_open: vec!["stretch".into(), "nebula".into()],
             scope_open: true,
             scope_space: "srgb".into(),
             scope_zoom: 1,

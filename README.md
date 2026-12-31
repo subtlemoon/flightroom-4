@@ -173,3 +173,19 @@ curl -fsSL https://github.com/subtlemoon/flightroom-4/releases/download/mac/inst
 - The app is signed without an Apple developer account, so a copy downloaded in
   a browser is blocked until it's allowed in System Settings > Privacy &
   Security. The Terminal line above avoids that.
+
+## Astro (4.0.0-beta.17)
+
+- Stacking and processing are done by [Siril](https://siril.org) 1.4.6, unmodified,
+  as a separate hidden program (`siril-cli`). It isn't in this repo or the
+  installer: the Astro tab downloads the official build once, checked by hash
+  (`src/astro/setup.rs`). Siril is GPL-3.0-or-later, so never copy or link its code
+  here. Cite: C. Richard et al., Journal of Open Source Software, 2024, 9(102), 7242,
+  https://doi.org/10.21105/joss.07242
+- `crates/flightroom-astro`: talks to Siril (`siril.rs`), stacks (`stack.rs`), opens
+  photos (`open.rs`), turns the sliders into Siril commands (`steps.rs`). The nebula
+  colors, the nebula brush and the star sliders are our own (`nebula.rs`, `stars.rs`).
+- `.github/workflows/siril-check.yml` (by hand) tests the download and every
+  Siril step on Windows and Mac, and "Colors from the stars" on a made-up star field.
+- Here: `FR4_SIRIL=<siril-cli> cargo test --release -p flightroom-astro -- --include-ignored`
+  and the app's `astro_shots`.

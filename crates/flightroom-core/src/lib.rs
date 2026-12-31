@@ -3,6 +3,7 @@
 //! lens corrections. Nothing here knows about a window.
 
 pub mod adobe;
+pub mod curve;
 pub mod icc;
 pub mod lens;
 pub mod raw;

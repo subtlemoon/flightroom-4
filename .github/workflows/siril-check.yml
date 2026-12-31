@@ -1,0 +1,42 @@
+# Checks the Siril builds the Astro tab downloads (crates/flightroom-app/src/astro/setup.rs)
+# on Windows and Mac: the app's own download, then every Astro test with the real
+# Siril, and "Colors from the stars" on a made-up sky (the star servers are often down).
+# Run by hand after changing Siril's version or its commands.
+name: Check Siril
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - uses: Swatinem/rust-cache@v2
+      - name: Siril's download
+        shell: bash
+        env:
+          FR4_HOME: ${{ github.workspace }}/home é
+        run: cargo test --release -p flightroom-app siril_downloads_and_works -- --ignored --nocapture
+      - name: Astro tests with it
+        shell: bash
+        run: |
+          FR4_SIRIL="$(find "$PWD/home é/siril/1.4.6" -type f \( -name siril-cli -o -name siril-cli.exe \) | head -1)"
+          if [[ "$RUNNER_OS" == Windows ]]; then FR4_SIRIL="$(cygpath -w "$FR4_SIRIL")"; fi
+          export FR4_SIRIL; echo "$FR4_SIRIL"
+          cargo test --release -p flightroom-astro -- --include-ignored --nocapture
+          bin=$(cargo test --release -p flightroom-astro --lib --no-run --message-format=json | grep '"test":true' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1 | sed 's/\\\\/\//g')
+          tools/check-star-colors.sh "$bin"

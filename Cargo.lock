@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "flightroom-app"
-version = "4.0.0-beta.16"
+version = "4.0.0-beta.17"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -1773,6 +1773,7 @@ dependencies = [
  "egui_kittest",
  "flate2",
  "flightroom-ai",
+ "flightroom-astro",
  "flightroom-core",
  "flightroom-engine",
  "hex",
@@ -1792,6 +1793,19 @@ dependencies = [
  "windows",
  "winresource",
  "zune-jpeg",
+]
+
+[[package]]
+name = "flightroom-astro"
+version = "0.1.0"
+dependencies = [
+ "flightroom-core",
+ "half",
+ "image",
+ "jpeg-encoder",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

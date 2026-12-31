@@ -715,6 +715,12 @@ impl Cull {
             self.cur = k;
             sh.pending = self.develop_action();
         }
+        let astro = if many > 0 { format!("Stack {many} photos in Astro") } else { "Open in Astro".into() };
+        if Item::new(&astro).icon("astro").show(ui) {
+            let of = |p: &Photo| std::path::PathBuf::from(p.raw.clone().or(p.jpeg.clone()).unwrap_or_else(|| library::photo_file(&p.id).to_string()));
+            let files = if many > 0 { self.photos.iter().filter(|p| self.selected.contains(&p.id)).map(of).collect() } else { vec![of(&p)] };
+            sh.pending = Some(crate::library_view::Action::Astro(files));
+        }
         menu_sep(ui);
         let cur = if many > 0 { -1 } else { self.rating(&p) };
         let keys = sh.cfg.keys.clone();
