@@ -6,9 +6,6 @@ name: Check Siril
 
 on:
   workflow_dispatch:
-  push:
-    branches: ["claude/project-thread-qytez4"]
-    paths: [".github/workflows/siril-check.yml"]
 
 permissions:
   contents: read
